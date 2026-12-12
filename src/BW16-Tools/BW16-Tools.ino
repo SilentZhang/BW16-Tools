@@ -186,8 +186,7 @@ String AP_Channel = String(0);
 //   return String(buf);
 // }
 
-// 启动AP的凭据（不能为空：BLEDevice::init() 依赖 WiFi 已正常启动，
-// AP 配置失败会导致蓝牙初始化在等待 GAP 就绪时永久阻塞）
+// 恢复 AP 时使用的凭据（功能退出后由 restartOriginalAP 使用）
 char *ssid = "BW16-Tools";
 char *pass = "12345678";
 int allChannels[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165};
@@ -6252,13 +6251,16 @@ void setup() {
   titleScreen();
   DEBUG_SER_INIT();
   
-  Serial.println("启动AP模式...");
-  String channelStr = String(current_channel);
-  if (WiFi.apbegin(ssid, pass, (char *)channelStr.c_str())) {
-    Serial.println("AP模式启动成功");
-  } else {
-    Serial.println("AP模式启动失败");
-  }
+  Serial.println("初始化WiFi...");
+  // 启动阶段不启动 AP，只把 WiFi 驱动初始化到可用状态。
+  // apbegin() 会把 AP 配置写入 flash，若写入期间断电，配置损坏后
+  // wifi_start_ap() 会永久阻塞，表现为卡在 "Starting AP ..." 且 RST 无效。
+  // 各功能（Web UI / 钓鱼热点等）需要时会自行启动 AP。
+  wifi_off();
+  delay(300);
+  wifi_on(RTW_MODE_STA);
+  delay(300);
+  Serial.println("WiFi初始化完成");
   
   // 启动阶段进行一次快速非阻塞扫描（带超时）
   Serial.println("执行初始WiFi扫描...");

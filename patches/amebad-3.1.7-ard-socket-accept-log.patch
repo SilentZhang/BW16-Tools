@@ -1,0 +1,100 @@
+diff --git a/ard_socket.c b/ard_socket.c
+index 581833e..64d2185 100644
+--- a/ard_socket.c
++++ b/ard_socket.c
+@@ -316,30 +316,26 @@ int get_available(int sock) {
+ 
+     socklen_t client = sizeof(cli_addr);
+ 
+-    do {
+-        client_fd = lwip_accept(sock, ((struct sockaddr *)&cli_addr), &client);
+-        if (client_fd < 0) {
+-            err = get_sock_errno(sock);
+-            if (err != EAGAIN) {
+-                break;
+-            }
+-        }
+-    } while (client_fd < 0);
+-
++    client_fd = lwip_accept(sock, ((struct sockaddr *)&cli_addr), &client);
+     if (client_fd < 0) {
++        err = get_sock_errno(sock);
++        /* 非阻塞监听 socket 没有待处理连接时属于正常状态，不能当作错误打印 */
++        if (err == 0 || err == EAGAIN || err == EWOULDBLOCK) {
++            return -1;
++        }
+         printf("\r\n [ERROR] Accept connection failed\n");
+         return -1;
+-    } else {
+-        timeout = 3000;
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+-        timeout = 30000;
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
+-        printf("\r\n [INFO] Accept connection successfully\n");
+-        printf("\r\n A client connected to this server :\r\n[PORT]: %d\r\n[IP]:%s\r\n\r\n", ntohs(cli_addr.sin_port), inet_ntoa(cli_addr.sin_addr.s_addr));
+-        return client_fd;
+     }
++
++    timeout = 3000;
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
++    timeout = 30000;
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
++    printf("\r\n [INFO] Accept connection successfully\n");
++    printf("\r\n A client connected to this server :\r\n[PORT]: %d\r\n[IP]:%s\r\n\r\n", ntohs(cli_addr.sin_port), inet_ntoa(cli_addr.sin_addr.s_addr));
++    return client_fd;
+ }
+ 
+ int get_available_v6(int sock) {
+@@ -351,32 +347,26 @@ int get_available_v6(int sock) {
+ 
+     socklen_t client = sizeof(struct sockaddr_in6);
+ 
+-    do {
+-        client_fd = lwip_accept(sock, ((struct sockaddr *)&cli_addr), &client);
+-        if (client_fd < 0) {
+-            err = get_sock_errno(sock);
+-            if (err != EAGAIN) {
+-                break;
+-            }
+-        }
+-    } while (client_fd < 0);
+-
+-    printf("get_available_v6 client_fd: %d\r\n", client_fd);
+-
++    client_fd = lwip_accept(sock, ((struct sockaddr *)&cli_addr), &client);
+     if (client_fd < 0) {
++        err = get_sock_errno(sock);
++        /* 非阻塞监听 socket 没有待处理连接时属于正常状态，不能当作错误打印 */
++        if (err == 0 || err == EAGAIN || err == EWOULDBLOCK) {
++            return -1;
++        }
+         printf("\r\n [ERROR] Accept connection failed\n");
+         return -1;
+-    } else {
+-        timeout = 3000;
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+-        timeout = 30000;
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
+-        lwip_setsockopt(client_fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
+-        printf("\r\n [INFO] Accept connection successfully\n");
+-        //printf("\r\n [INFO] A client connected to this server :\r\n[PORT]: %d\r\n[IPv6]:%s\r\n\r \n", ntohl(cli_addr.sin6_port), inet6_ntoa(cli_addr.sin6_addr.un.u32_addr[4]));
+-        return client_fd;
+     }
++
++    timeout = 3000;
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
++    timeout = 30000;
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
++    lwip_setsockopt(client_fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable));
++    printf("\r\n [INFO] Accept connection successfully\n");
++    //printf("\r\n [INFO] A client connected to this server :\r\n[PORT]: %d\r\n[IPv6]:%s\r\n\r \n", ntohl(cli_addr.sin6_port), inet6_ntoa(cli_addr.sin6_addr.un.u32_addr[4]));
++    return client_fd;
+ }
+ 
+ int recv_data(int sock, const uint8_t *data, uint16_t len, int flag) {
