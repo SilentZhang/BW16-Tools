@@ -154,6 +154,9 @@ void homeActionPacketMonitor();
 void homeActionDeepScan();
 void homeActionWebUI();
 void homeActionQuickCapture();
+// BLE actions (implemented in ble_features.h)
+void homeActionBleTest();
+void homeActionBlePopupTest();
 
 // VARIABLES
 typedef struct {
@@ -326,7 +329,9 @@ static const HomeMenuItem g_homeMenuItems[] = {
   {"监视器[Monitor]",        homeActionPacketMonitor},
   {"深度扫描 DeepScan",      homeActionDeepScan},
   {"快速抓包[Capture]",      homeActionQuickCapture},
-  {"启动[Web UI]",           homeActionWebUI}
+  {"启动[Web UI]",           homeActionWebUI},
+  {"蓝牙信标[BLE]",          homeActionBleTest},
+  {"蓝牙弹窗[BLE]",          homeActionBlePopupTest}
 };
 static const int g_homeMenuCount = (int)(sizeof(g_homeMenuItems) / sizeof(g_homeMenuItems[0]));
 static inline int getHomeMaxItems() { return g_homeMenuCount; }
@@ -9520,3 +9525,7 @@ void displayWebServiceStatus() {
   display.display();
 }
 
+
+// ===== BLE 功能模块（蓝牙信标广播 / 蓝牙弹窗攻击）=====
+// 独立成文件，避免与主目录 WiFi 代码耦合
+#include "ble_features.h"
