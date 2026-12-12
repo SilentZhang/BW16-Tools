@@ -186,9 +186,10 @@ String AP_Channel = String(0);
 //   return String(buf);
 // }
 
-// Credentials for you Wifi network
-char *ssid = "";
-char *pass = "";
+// 启动AP的凭据（不能为空：BLEDevice::init() 依赖 WiFi 已正常启动，
+// AP 配置失败会导致蓝牙初始化在等待 GAP 就绪时永久阻塞）
+char *ssid = "BW16-Tools";
+char *pass = "12345678";
 int allChannels[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165};
 // 信标攻击频段选择：0=综合, 1=5G, 2=2.4G
 int beaconBandMode = 0;
