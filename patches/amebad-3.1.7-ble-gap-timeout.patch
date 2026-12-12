@@ -1,0 +1,37 @@
+diff --git a/BLEDevice.cpp b/BLEDevice.cpp
+index fc893d0..1576265 100644
+--- a/BLEDevice.cpp
++++ b/BLEDevice.cpp
+@@ -85,7 +85,9 @@ void BLEDevice::init() {
+         printf("BT Stack already on\r\n");
+     } else {
+         bt_trace_init();
+-        ftl_init(ftl_phy_page_start_addr, ftl_phy_page_num);
++        /* 不初始化 FTL：该区域与 WiFi user_config 共用，BLE 重新挂载会
++           破坏 WiFi 配置，导致之后启动 AP 卡死且冷启动也无法恢复。
++           本工程只做不可连接广播，不需要 bonding/持久化存储。 */
+         bte_init();
+     }
+ }
+@@ -272,10 +274,20 @@ void BLEDevice::beginPeripheral() {
+     if (BTDEBUG) printf("Coex init\r\n");
+ 
+     // Wait BT init complete
++    uint32_t _btWaitTicks = 0;
+     do {
+         vTaskDelay(100 / portTICK_RATE_MS);
+         le_get_gap_param(GAP_PARAM_DEV_STATE , &new_state);
+-    } while (new_state.gap_init_state != GAP_INIT_STATE_STACK_READY);
++        if (new_state.gap_init_state == GAP_INIT_STATE_STACK_READY) {
++            break;
++        }
++        // 防御：BT 协议栈未能就绪时不要永久阻塞，否则整机会假死（按键/屏幕无响应）
++        if (++_btWaitTicks > 50) {
++            printf("\r\n [ERROR] BLE GAP init timeout, BLE unavailable\r\n");
++            _bleState = 0;
++            return;
++        }
++    } while (1);
+ 
+     // Start BT WIFI coexistence
+     wifi_btcoex_set_bt_on();

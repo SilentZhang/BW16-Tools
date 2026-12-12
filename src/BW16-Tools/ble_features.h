@@ -513,15 +513,17 @@ static void performCompleteBleCleanup() {
     delay(150); // 增加延时确保停止完成
   }
   
-  // 3. 清理BLE连接和服务
-  Serial.println("清理BLE连接和服务...");
-  BLE.end(); // 清理所有BLE服务和连接
+  // 3. 停止外设角色会重置内部状态，下次需完整重初始化；
+  //    这里只停广播，保持外设角色与协议栈存活，便于下次直接复用。
+  Serial.println("停止BLE外设广播...");
   delay(200);
   
-  // 4. 完全去初始化BLE栈
-  Serial.println("去初始化BLE栈...");
-  BLE.deinit();
-  delay(300); // 增加延时确保完全清理
+  // 4. 保留 BT 协议栈不销毁。
+  //    AmebaD 上 BLE.deinit() 之后无法可靠地重新初始化，
+  //    表现为第二次进入蓝牙功能时 GAP 永远不 ready（首次正常）。
+  //    这里只结束外设角色，协议栈留给下次复用。
+  Serial.println("保留BLE协议栈供下次复用...");
+  delay(200);
   
   // 5. 重置硬件状态
   Serial.println("重置硬件状态...");
@@ -606,6 +608,17 @@ static bool handleBlePopupDelayLoop(const char* title, unsigned long& lastDispla
   return false; // Continue delay
 }
 
+// 蓝牙启动前回收内存并打印可用堆：
+// BLE 协议栈初始化对内存敏感，内存不足时 GAP 无法进入 ready 状态。
+static void bleLogFreeHeap(const char *stage) {
+  scan_results.clear();
+  scan_results.shrink_to_fit();
+  Serial.print("[BLE] ");
+  Serial.print(stage);
+  Serial.print(" free heap: ");
+  Serial.println((int)os_get_free_heap_size_arduino());
+}
+
 // BLE headset-like advertising test
 void bleHeadsetTest() {
   // OLED UI: show status
@@ -622,6 +635,7 @@ void bleHeadsetTest() {
   g_lastBleActivity = millis();
 
   // Initialize BLE and configure non-connectable advertising
+  bleLogFreeHeap("before init");
   BLE.init();
   BLE.setDeviceName("按摩震动棒");
   BLE.setDeviceAppearance(GAP_GATT_APPEARANCE_HUMAN_INTERFACE_DEVICE);
@@ -688,7 +702,7 @@ void bleHeadsetTest() {
   BLE.configAdvert()->stopAdv();
   g_bleActiveAdvertising = false;
   delay(100);
-  BLE.deinit();
+  // 保留 BT 协议栈：AmebaD 上 deinit 后再次初始化会卡在 GAP 未就绪
   g_bleResourcesInUse = false;
   g_lastBleActivity = millis();
   Serial.println("BLE资源清理完成");
@@ -943,6 +957,7 @@ void bleBeaconBroadcast(BleDeviceCategory category) {
   g_lastBleActivity = millis();
 
   // 初始化BLE并配置非连接广播 - 优化广播频率
+  bleLogFreeHeap("before init");
   BLE.init();
   BLE.setDeviceName("BW16-BLE");
   BLE.setDeviceAppearance(GAP_GATT_APPEARANCE_GENERIC_COMPUTER);
@@ -1133,7 +1148,7 @@ void bleBeaconBroadcast(BleDeviceCategory category) {
   BLE.configAdvert()->stopAdv();
   g_bleActiveAdvertising = false;
   delay(100);
-  BLE.deinit();
+  // 保留 BT 协议栈：AmebaD 上 deinit 后再次初始化会卡在 GAP 未就绪
   g_bleResourcesInUse = false;
   g_lastBleActivity = millis();
   Serial.println("BLE资源清理完成");
@@ -1146,6 +1161,7 @@ static void bleEnsureInitAndParams() {
   g_bleActiveAdvertising = false; // 初始状态
   g_lastBleActivity = millis();
   
+  bleLogFreeHeap("before init");
   BLE.init();
   BLE.setDeviceName("BW16-BLE");
   BLE.configAdvert()->setAdvType(GAP_ADTYPE_ADV_NONCONN_IND);

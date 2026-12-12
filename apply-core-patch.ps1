@@ -1,25 +1,57 @@
 ﻿param(
-    [string]$CoreDir = "$env:LOCALAPPDATA\Arduino15\packages\realtek\hardware\AmebaD\3.1.7\cores\ambd"
+    [string]$AmebaDRoot = "$env:LOCALAPPDATA\Arduino15\packages\realtek\hardware\AmebaD\3.1.7"
 )
 
-# 给 AmebaD 核心打补丁：非阻塞监听 socket 无连接时不再误报
-# "Accept connection failed"，避免 Web UI 串口刷屏并拖慢主循环
+# 给 AmebaD 核心打补丁（重装核心后重新运行本脚本即可）：
+#  1. ard_socket.c : 非阻塞监听 socket 无连接时不再误报 Accept connection failed
+#  2. BLEDevice.cpp: BT 协议栈未就绪时不会永久阻塞，避免整机假死
 $ErrorActionPreference = "Continue"
 
-$patch = Join-Path $PSScriptRoot "patches\amebad-3.1.7-ard-socket-accept-log.patch"
-$target = Join-Path $CoreDir "ard_socket.c"
+$jobs = @(
+    @{
+        Patch = "patches\amebad-3.1.7-ard-socket-accept-log.patch"
+        Dir   = Join-Path $AmebaDRoot "cores\ambd"
+    },
+    @{
+        Patch = "patches\amebad-3.1.7-ble-gap-timeout.patch"
+        Dir   = Join-Path $AmebaDRoot "libraries\BLE\src"
+    }
+)
 
-if (-not (Test-Path $patch)) { throw "未找到补丁文件: $patch" }
-if (-not (Test-Path $target)) { throw "未找到核心文件: $target（请确认 AmebaD 3.1.7 已安装）" }
-
-# 反向检查成功说明补丁已应用，直接退出
-& git apply -p1 --directory="$CoreDir" --unsafe-paths --reverse --check "$patch" 2>&1 | Out-Null
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "补丁已应用，无需重复操作。"
-    exit 0
+function Invoke-GitApply {
+    param(
+        [string]$Patch,
+        [string]$Dir,
+        [switch]$Check,
+        [switch]$Reverse
+    )
+    $argList = @("apply", "-p1", "--unsafe-paths", "--ignore-whitespace", "--directory=$Dir")
+    if ($Check) { $argList += "--check" }
+    if ($Reverse) { $argList += "--reverse" }
+    $argList += $Patch
+    $out = Join-Path $env:TEMP "gitapply_out.txt"
+    $err = Join-Path $env:TEMP "gitapply_err.txt"
+    $proc = Start-Process -FilePath "git" -ArgumentList $argList -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $out -RedirectStandardError $err
+    return $proc.ExitCode
 }
 
-& git apply -p1 --directory="$CoreDir" --unsafe-paths "$patch" 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "补丁应用失败，核心文件可能已被修改" }
+foreach ($job in $jobs) {
+    $patch = Join-Path $PSScriptRoot $job.Patch
+    $name = Split-Path $job.Patch -Leaf
+    if (-not (Test-Path $patch)) { throw "未找到补丁文件: $patch" }
+    if (-not (Test-Path $job.Dir)) { throw "未找到目标目录: $($job.Dir)" }
 
-Write-Host "补丁已应用: $target"
+    # 反向检查成功说明已应用，跳过
+    if ((Invoke-GitApply -Patch $patch -Dir $job.Dir -Check -Reverse) -eq 0) {
+        Write-Host "已应用，跳过: $name"
+        continue
+    }
+
+    if ((Invoke-GitApply -Patch $patch -Dir $job.Dir) -ne 0) {
+        Write-Host "补丁应用失败: $name"
+        Get-Content (Join-Path $env:TEMP "gitapply_err.txt") | Select-Object -First 5
+        throw "补丁应用失败: $name"
+    }
+    Write-Host "已应用: $name  ->  $($job.Dir)"
+}

@@ -6252,13 +6252,13 @@ void setup() {
   DEBUG_SER_INIT();
   
   Serial.println("初始化WiFi...");
-  // 启动阶段不启动 AP，只把 WiFi 驱动初始化到可用状态。
-  // apbegin() 会把 AP 配置写入 flash，若写入期间断电，配置损坏后
-  // wifi_start_ap() 会永久阻塞，表现为卡在 "Starting AP ..." 且 RST 无效。
-  // 各功能（Web UI / 钓鱼热点等）需要时会自行启动 AP。
+  // 启动阶段只把 WiFi 驱动初始化到 AP 模式，不调用 apbegin()。
+  // 若这里用 STA 模式，后续功能启动 AP 时（Web UI 等）会在
+  // wifi_start_ap() 内部卡死在 "Starting AP ..."。
+  // 只初始化模式、不配置 SSID，就不会写入 AP 配置。
   wifi_off();
   delay(300);
-  wifi_on(RTW_MODE_STA);
+  wifi_on(RTW_MODE_AP);
   delay(300);
   Serial.println("WiFi初始化完成");
   
