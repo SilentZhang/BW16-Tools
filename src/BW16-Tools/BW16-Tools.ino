@@ -158,6 +158,9 @@ void homeActionQuickCapture();
 void homeActionBleTest();
 void homeActionBlePopupTest();
 
+// 时钟/农历界面（实现在 clock_feature.h）
+void runClockScreen();
+
 // VARIABLES
 typedef struct {
   String ssid;
@@ -6278,6 +6281,9 @@ void setup() {
   }
 #endif
   // 移除未使用的 SelectedSSID/SSIDCh 初始化
+
+  // 初始化完成：显示时间/农历，双击 UP 可跳过进入菜单
+  runClockScreen();
 }
 
 void initDisplay() {
@@ -9532,3 +9538,4 @@ void displayWebServiceStatus() {
 // ===== BLE 功能模块（蓝牙信标广播 / 蓝牙弹窗攻击）=====
 // 独立成文件，避免与主目录 WiFi 代码耦合
 #include "ble_features.h"
+#include "clock_feature.h"
