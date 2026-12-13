@@ -161,14 +161,21 @@ size_t WiFiUDP::write(const uint8_t *buffer, size_t size) {
 }
 
 int WiFiUDP::writeImmediately(const uint8_t *buffer, size_t size) {
-    _client_sock = 0;
+    // 使用 beginPacket() 选定的套接字发送。
+    // 原实现强制 _client_sock = 0，若监听套接字不是 0，
+    // 回包会落到别的套接字上，parsePacket() 永远收不到。
+    if (_client_sock < 0) {
+        _client_sock = _sock;
+    }
     serverDrv.sendtoData(_client_sock, buffer, size, peer_ip, peer_port);
 
     return size;
 }
 
 int WiFiUDP::writeImmediately(const uint8_t *buffer, size_t size, uint32_t peer_ip, uint16_t peer_port) {
-    _client_sock = 0;
+    if (_client_sock < 0) {
+        _client_sock = _sock;
+    }
     serverDrv.sendtoData(_client_sock, buffer, size, peer_ip, peer_port);
 
     return size;

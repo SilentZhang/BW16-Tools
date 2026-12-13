@@ -27,10 +27,20 @@
 #define CLOCK_WIFI_PASS "YOUR_WIFI_PASSWORD"
 #endif
 
-// ===== NTP =====
-#ifndef CLOCK_NTP_HOST
-#define CLOCK_NTP_HOST "ntp.aliyun.com"
-#endif
+// ===== NTP 服务器列表（依次尝试） =====
+static const char* const CLOCK_NTP_SERVERS[] = {
+    "ntp.aliyun.com",
+    "time1.aliyun.com",
+    "time2.aliyun.com",
+    "ntp.ntsc.ac.cn",            // 国家授时中心
+    "cn.pool.ntp.org",
+    "time1.cloud.tencent.com",
+};
+static const int CLOCK_NTP_SERVER_COUNT =
+    (int)(sizeof(CLOCK_NTP_SERVERS) / sizeof(CLOCK_NTP_SERVERS[0]));
+
+#define CLOCK_NTP_ROUNDS   2      // 列表轮询遍数
+#define CLOCK_NTP_WAIT_MS  4000   // 每次等待回包的时间
 #ifndef CLOCK_TZ_OFFSET
 #define CLOCK_TZ_OFFSET (8 * 3600L)   // UTC+8
 #endif
@@ -235,14 +245,161 @@ static bool clockWifiConfigured() {
   return true;
 }
 
+// 解析域名并打印结果；返回 false 表示解析失败或得到无效地址
+static bool clockResolve(const char* host, IPAddress& ip) {
+  ip = IPAddress(0, 0, 0, 0);
+  if (!WiFi.hostByName(host, ip)) {
+    Serial.print("[CLOCK] 域名解析失败: ");
+    Serial.println(host);
+    return false;
+  }
+  Serial.print("[CLOCK] ");
+  Serial.print(host);
+  Serial.print(" -> ");
+  Serial.print(ip);
+  if (ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0) {
+    Serial.println("  (无效地址)");
+    return false;
+  }
+  Serial.println();
+  return true;
+}
+
+// 单次 NTP 查询（SNTP，UDP 123）。直接使用解析好的 IP，避免二次解析。
+// 注意：不要调用 endPacket()，该 SDK 里它在 _sock != 0 时会误关 socket 0。
+static bool clockNtpOnce(IPAddress serverIp) {
+  uint8_t pkt[48];
+  memset(pkt, 0, sizeof(pkt));
+  pkt[0] = 0x1B;  // LI=0, VN=3, Mode=3 (client)
+
+  WiFiUDP udp;
+  if (!udp.begin(2390)) {
+    Serial.println("[CLOCK] UDP 端口占用");
+    return false;
+  }
+  udp.setRecvTimeout(1500);
+
+  bool ok = false;
+  if (!udp.beginPacket(serverIp, 123)) {
+    Serial.println("[CLOCK] NTP 发包失败");
+    udp.stop();
+    return false;
+  }
+  udp.write(pkt, sizeof(pkt));
+
+  unsigned long t0 = millis();
+  while (millis() - t0 < CLOCK_NTP_WAIT_MS) {
+    int sz = udp.parsePacket();
+    if (sz > 0) {
+      uint8_t resp[64];
+      int n = udp.read(resp, sizeof(resp));
+      Serial.print("[CLOCK] 收到 UDP 回包, 长度 ");
+      Serial.print(sz);
+      Serial.print(", 实读 ");
+      Serial.println(n);
+      if (n >= 44) {
+        uint32_t sec1900 = ((uint32_t)resp[40] << 24) | ((uint32_t)resp[41] << 16)
+                         | ((uint32_t)resp[42] << 8) | (uint32_t)resp[43];
+        // 只接受 2024-01-01 ~ 2100-01-01 之间的时间，防止解析到无效数据
+        if (sec1900 > 2208988800UL) {
+          uint32_t utc = sec1900 - 2208988800UL;
+          if (utc > 1704067200UL && utc < 4102444800UL) {
+            g_clockUtc = utc;
+            g_clockBaseMs = millis();
+            ok = true;
+          } else {
+            Serial.println("[CLOCK] 回包时间戳超出合理范围");
+          }
+        }
+      }
+      break;
+    }
+    delay(50);
+  }
+  if (!ok) Serial.println("[CLOCK] NTP 无响应");
+  udp.stop();
+  return ok;
+}
+
+// lwIP 默认出口修正。
+// 该 SDK 同时存在 STA(xnetif[0]) 与 AP(xnetif[1]) 两个接口，
+// 默认出口若不指向 STA，主动外连（TCP/UDP）会发往 AP 接口而全部失败，
+// 表现为「能拿到 IP 和网关，但外网不通」。
+extern "C" {
+struct netif;
+extern struct netif xnetif[];
+void netif_set_default(struct netif *netif);
+}
+
+static void clockUseStaAsDefaultNetif() {
+  netif_set_default(&xnetif[0]);
+  Serial.println("[CLOCK] 已将 STA 设为默认出口");
+}
+
+// TCP 连通性探测（直接用 IP，不走 DNS）
+static bool clockTcpProbe(IPAddress ip, uint16_t port) {
+  WiFiClient c;
+  bool ok = c.connect(ip, port);
+  Serial.print("[CLOCK] TCP ");
+  Serial.print(ip);
+  Serial.print(":");
+  Serial.print(port);
+  Serial.println(ok ? " 可连通" : " 不可达");
+  if (ok) c.stop();
+  return ok;
+}
+
+// UDP 连通性探测：向公共 DNS 发一个 A 查询，看能否收到回包。
+// 用于区分「UDP 通道不通」和「NTP 的 123 端口被网络阻断」。
+static bool clockUdpProbe(IPAddress dnsIp) {
+  static const uint8_t q[] = {
+    0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    3, 'w', 'w', 'w', 5, 'b', 'a', 'i', 'd', 'u', 3, 'c', 'o', 'm', 0x00,
+    0x00, 0x01, 0x00, 0x01
+  };
+  WiFiUDP u;
+  if (!u.begin(2391)) {
+    Serial.println("[CLOCK] UDP 探测端口占用");
+    return false;
+  }
+  if (!u.beginPacket(dnsIp, 53)) {
+    u.stop();
+    Serial.println("[CLOCK] UDP DNS 探测: 发包失败");
+    return false;
+  }
+  u.write(q, sizeof(q));
+
+  bool ok = false;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 3000) {
+    if (u.parsePacket() > 0) {
+      ok = true;
+      break;
+    }
+    delay(50);
+  }
+  u.stop();
+  Serial.print("[CLOCK] UDP DNS 探测: ");
+  Serial.println(ok ? "有回包" : "无回包");
+  return ok;
+}
+
 static bool clockTrySync(const char* syncStatus) {
   if (!clockWifiConfigured()) {
-    Serial.println("[CLOCK] 未配置预留 WiFi，跳过 NTP");
+    Serial.println("[CLOCK] 未配置预留 WiFi，跳过校时");
     return false;
   }
   clockRender(syncStatus);
   Serial.print("[CLOCK] 连接 WiFi: ");
   Serial.println(CLOCK_WIFI_SSID);
+
+  // 先彻底关闭 WiFi，再让 WiFi.begin() 自己按 STA 模式初始化。
+  // 若在这里先 wifi_on(RTW_MODE_STA)，驱动会以并发模式初始化两个接口，
+  // 默认路由不指向 STA，导致所有外网连接失败。
+  // 官方 NTPClient 示例正是直接 WiFi.begin() 的做法。
+  wifi_off();
+  delay(500);
+
   WiFi.begin((char*)CLOCK_WIFI_SSID, (char*)CLOCK_WIFI_PASS);
 
   unsigned long t0 = millis();
@@ -255,49 +412,34 @@ static bool clockTrySync(const char* syncStatus) {
     WiFi.disconnect();
     return false;
   }
-  Serial.println("[CLOCK] WiFi 已连接，请求 NTP");
+  Serial.print("[CLOCK] WiFi 已连接，本机IP: ");
+  Serial.print(WiFi.localIP());
+  Serial.print(" 网关: ");
+  Serial.println(WiFi.gatewayIP());
+  delay(500);  // 等 ARP/路由就绪
+  clockUseStaAsDefaultNetif();
+
+  // 出站连通性探测（均使用 IP，排除 DNS 干扰）
+  clockTcpProbe(IPAddress(223, 5, 5, 5), 53);
+  clockUdpProbe(IPAddress(223, 5, 5, 5));
 
   bool ok = false;
-  WiFiUDP udp;
-  uint8_t pkt[48];
-  memset(pkt, 0, sizeof(pkt));
-  pkt[0] = 0x1B;  // LI=0, VN=3, Mode=3 (client)
-
-  if (udp.begin(2390)) {
-    udp.setRecvTimeout(2000);
-    if (udp.beginPacket(CLOCK_NTP_HOST, 123)) {
-      udp.write(pkt, sizeof(pkt));
-      udp.endPacket();
-
-      unsigned long t1 = millis();
-      while (millis() - t1 < 4000) {
-        int sz = udp.parsePacket();
-        if (sz >= 48) {
-          uint8_t resp[48];
-          int n = udp.read(resp, sizeof(resp));
-          if (n >= 44) {
-            uint32_t sec1900 = ((uint32_t)resp[40] << 24) | ((uint32_t)resp[41] << 16)
-                             | ((uint32_t)resp[42] << 8) | (uint32_t)resp[43];
-            if (sec1900 > 2208988800UL) {
-              g_clockUtc = sec1900 - 2208988800UL;
-              g_clockBaseMs = millis();
-              ok = true;
-            }
-          }
-          break;
-        }
-        delay(50);
-      }
-    } else {
-      Serial.println("[CLOCK] NTP 域名解析/发包失败");
+  for (int round = 0; round < CLOCK_NTP_ROUNDS && !ok; round++) {
+    for (int i = 0; i < CLOCK_NTP_SERVER_COUNT && !ok; i++) {
+      IPAddress ntpIp;
+      if (!clockResolve(CLOCK_NTP_SERVERS[i], ntpIp)) continue;
+      Serial.print("[CLOCK] 请求 ");
+      Serial.print(CLOCK_NTP_SERVERS[i]);
+      Serial.print(" (第 ");
+      Serial.print(round + 1);
+      Serial.println(" 轮)");
+      ok = clockNtpOnce(ntpIp);
+      if (!ok) delay(300);
     }
-    udp.stop();
-  } else {
-    Serial.println("[CLOCK] UDP 端口占用");
   }
 
   WiFi.disconnect();
-  Serial.println(ok ? "[CLOCK] NTP 同步成功" : "[CLOCK] NTP 同步失败");
+  Serial.println(ok ? "[CLOCK] 时间同步成功" : "[CLOCK] 时间同步失败");
   return ok;
 }
 
