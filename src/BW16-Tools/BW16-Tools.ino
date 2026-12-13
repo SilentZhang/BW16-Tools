@@ -160,6 +160,9 @@ void homeActionBlePopupTest();
 
 // 时钟/农历界面（实现在 clock_feature.h）
 void runClockScreen();
+// 流体演示（实现在 fluid_demo.h）
+void runFluidDemo();
+void homeActionFluidDemo();
 
 // VARIABLES
 typedef struct {
@@ -334,7 +337,8 @@ static const HomeMenuItem g_homeMenuItems[] = {
   {"快速抓包[Capture]",      homeActionQuickCapture},
   {"启动[Web UI]",           homeActionWebUI},
   {"蓝牙信标[BLE]",          homeActionBleTest},
-  {"蓝牙弹窗[BLE]",          homeActionBlePopupTest}
+  {"蓝牙弹窗[BLE]",          homeActionBlePopupTest},
+  {"流体演示[FLIP]",          homeActionFluidDemo}
 };
 static const int g_homeMenuCount = (int)(sizeof(g_homeMenuItems) / sizeof(g_homeMenuItems[0]));
 static inline int getHomeMaxItems() { return g_homeMenuCount; }
@@ -9539,3 +9543,9 @@ void displayWebServiceStatus() {
 // 独立成文件，避免与主目录 WiFi 代码耦合
 #include "ble_features.h"
 #include "clock_feature.h"
+#include "fluid_demo.h"
+
+void homeActionFluidDemo() {
+  stabilizeButtonState();
+  runFluidDemo();
+}
