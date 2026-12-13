@@ -12,7 +12,14 @@
 #ifndef CLOCK_FEATURE_H
 #define CLOCK_FEATURE_H
 
-// ===== 预留 WiFi（请改成你自己的热点）=====
+// ===== 预留 WiFi =====
+// 真实凭据放在 wifi_config.h（已在 .gitignore 中忽略）。
+// 该文件不存在时使用下面的占位符，固件照常编译，只是跳过 NTP 校时。
+#if defined(__has_include)
+#  if __has_include("wifi_config.h")
+#    include "wifi_config.h"
+#  endif
+#endif
 #ifndef CLOCK_WIFI_SSID
 #define CLOCK_WIFI_SSID "YOUR_WIFI_SSID"
 #endif
@@ -219,8 +226,17 @@ static void clockRender(const char* statusLine) {
 }
 
 // ---------------- NTP 校时 ----------------
+// 判断是否填入了真实热点（占位符或空值都视为未配置）
+static bool clockWifiConfigured() {
+  const char* s = CLOCK_WIFI_SSID;
+  if (s[0] == '\0') return false;
+  if (strcmp(s, "YOUR_WIFI_SSID") == 0) return false;
+  if (strcmp(s, "你的WiFi名称") == 0) return false;
+  return true;
+}
+
 static bool clockTrySync(const char* syncStatus) {
-  if (strcmp(CLOCK_WIFI_SSID, "YOUR_WIFI_SSID") == 0) {
+  if (!clockWifiConfigured()) {
     Serial.println("[CLOCK] 未配置预留 WiFi，跳过 NTP");
     return false;
   }
