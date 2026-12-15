@@ -54,7 +54,8 @@ public:
       uint32_t cp;
       s += utf8Decode((const uint8_t *)s, &cp);
       const MiniGlyph *g = findGlyph(cp);
-      width += g ? g->adv : (cp < 128 ? 6 : 12);
+      if (!g && cp < 128) g = findGlyph('?');
+      width += g ? g->adv : 12;
     }
     return width;
   }
@@ -125,9 +126,15 @@ private:
   void drawCodepoint(uint32_t cp) {
     if (cp == '\r' || cp == '\n') return;
     const MiniGlyph *g = findGlyph(cp);
+    if (!g && cp < 128) g = findGlyph('?');  // 非法 ASCII 控制字符回退为 ?
     if (!g) {
-      // 缺字时只前进光标，保持布局不塌
-      _x += (cp < 128 ? 6 : 12);
+      // 子集之外的字符（如未收录的中文 SSID）：画空心方框标识缺字，
+      // 占位宽度与全角字一致，不影响后续字符位置
+      if (_gfx) {
+        int16_t top = _y - MINI_FONT_ASCENT;
+        _gfx->drawRect(_x + 1, top + 2, 10, 10, _color);
+      }
+      _x += 12;
       return;
     }
     if (_gfx) {
