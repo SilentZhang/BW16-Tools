@@ -54,7 +54,8 @@ class __FlashStringHelper; // forward declaration for Arduino-style flash string
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <U8g2_for_Adafruit_GFX.h>
-U8G2_FOR_ADAFRUIT_GFX u8g2_for_adafruit_gfx;
+#include "mini_u8g2.h"
+MiniU8G2 u8g2_for_adafruit_gfx;
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_RESET -1
@@ -6221,7 +6222,7 @@ void titleScreen(void) {
   display.display();
   
   // 启动页面显示完成后，恢复默认中文字体设置
-  u8g2_for_adafruit_gfx.setFont(u8g2_font_wqy12_t_gb2312);
+  u8g2_for_adafruit_gfx.setFont(MINI_FONT_WQY12);
 }
 /**
  * @brief Arduino setup entry. Initializes IO, display, WiFi, and subsystems.

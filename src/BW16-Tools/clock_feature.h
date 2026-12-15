@@ -228,10 +228,10 @@ static void clockRender(const char* statusLine) {
   snprintf(line4, sizeof(line4), "%s", statusLine ? statusLine : "");
 
   display.clearDisplay();
-  clockDrawLine(line1, 11, u8g2_font_wqy12_t_gb2312);
+  clockDrawLine(line1, 11, MINI_FONT_WQY12);
   clockDrawLine(line2, 34, u8g2_font_ncenB14_tr);
-  clockDrawLine(line3, 49, u8g2_font_wqy12_t_gb2312);
-  clockDrawLine(line4, 61, u8g2_font_wqy12_t_gb2312);
+  clockDrawLine(line3, 49, MINI_FONT_WQY12);
+  clockDrawLine(line4, 61, MINI_FONT_WQY12);
   display.display();
 }
 

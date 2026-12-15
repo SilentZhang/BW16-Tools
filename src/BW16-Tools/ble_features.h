@@ -1452,7 +1452,7 @@ void blePlaceholderPage() {
     display.clearDisplay();
     u8g2_for_adafruit_gfx.setFontMode(1);
     u8g2_for_adafruit_gfx.setForegroundColor(SSD1306_WHITE);
-    u8g2_for_adafruit_gfx.setFont(u8g2_font_wqy12_t_gb2312);
+    u8g2_for_adafruit_gfx.setFont(MINI_FONT_WQY12);
     const char* msg = "关注永雏塔菲喵";
     int w = u8g2_for_adafruit_gfx.getUTF8Width(msg);
     int x = (display.width() - w) / 2; if (x < 0) x = 0;
