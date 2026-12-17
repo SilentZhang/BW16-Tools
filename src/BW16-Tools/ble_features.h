@@ -578,7 +578,9 @@ static void drawBlePopupDisplay(const char* title) {
 
 // Common BLE popup rate control handler for main loop
 static bool handleBlePopupMainLoop(const char* title, unsigned long& lastDisplayUpdate) {
-  if (digitalRead(BTN_BACK) == LOW) { 
+  serviceWebDuringTask();
+  if (g_taskStop) return true;
+  if (g_displayReady && digitalRead(BTN_BACK) == LOW) { 
     delay(200); 
     return true; // Exit
   }
@@ -597,7 +599,9 @@ static bool handleBlePopupMainLoop(const char* title, unsigned long& lastDisplay
 
 // Common BLE popup rate control handler for delay loop
 static bool handleBlePopupDelayLoop(const char* title, unsigned long& lastDisplayUpdate) {
-  if (digitalRead(BTN_BACK) == LOW) return true; // Exit delay loop
+  serviceWebDuringTask();
+  if (g_taskStop) return true; // Web 请求停止
+  if (g_displayReady && digitalRead(BTN_BACK) == LOW) return true; // Exit delay loop
   
   // Check for rate control during delay - 只在速率改变时刷新屏幕
   if (handleBlePopupRateControl()) {
@@ -662,8 +666,9 @@ void bleHeadsetTest() {
   const uint16_t perCloneMs = 80; // 减少切换延时，提高切换速度
   uint8_t idx = 0;
 
-  while (true) {
-    if (digitalRead(BTN_BACK) == LOW) { delay(200); break; }
+  while (!g_taskStop) {
+    serviceWebDuringTask();
+    if (g_displayReady && digitalRead(BTN_BACK) == LOW) { delay(200); break; }
 
     // Stop current advertising to switch address and name
     BLE.configAdvert()->stopAdv();
@@ -693,7 +698,12 @@ void bleHeadsetTest() {
     BLE.configAdvert()->startAdv();
 
     unsigned long start = millis();
-    while (millis() - start < perCloneMs) { if (digitalRead(BTN_BACK) == LOW) break; delay(10); }
+    while (millis() - start < perCloneMs) {
+      serviceWebDuringTask();
+      if (g_taskStop) break;
+      if (g_displayReady && digitalRead(BTN_BACK) == LOW) break;
+      delay(10);
+    }
     idx = (uint8_t)((idx + 1) % maxClones);
   }
 
@@ -1023,8 +1033,9 @@ void bleBeaconBroadcast(BleDeviceCategory category) {
   unsigned long lastDisplayUpdate = 0;
   const unsigned long displayUpdateInterval = 300; // 优化：减少显示更新间隔
 
-  while (true) {
-    if (digitalRead(BTN_BACK) == LOW) { 
+  while (!g_taskStop) {
+    serviceWebDuringTask();
+    if (g_displayReady && digitalRead(BTN_BACK) == LOW) { 
       delay(200); 
       break; 
     }
@@ -1108,7 +1119,9 @@ void bleBeaconBroadcast(BleDeviceCategory category) {
     // 等待指定时间
     unsigned long start = millis();
     while (millis() - start < perCloneMs) { 
-      if (digitalRead(BTN_BACK) == LOW) break; 
+      serviceWebDuringTask();
+      if (g_taskStop) break;
+      if (g_displayReady && digitalRead(BTN_BACK) == LOW) break; 
       delay(5); // 优化：从10ms减少到5ms
     }
     
@@ -1853,6 +1866,39 @@ void blePopupStart_RealmeFastPair() {
     }
   }
   performCompleteBleCleanup();
+}
+
+// ===== WebUI 入口：按编号启动 BLE 任务 =====
+// kind: 0=头戴测试；1..7=信标类别(Apple/Xiaomi/Huawei/Google/Mixed/Misc/Toy)；
+//       100..110=弹窗类型(iOS, iOSAction, iOS17Crash, Windows, Samsung, Google, Xiaomi, OnePlus, Huawei, Oppo, Realme)
+void bleStartWebTask(int kind) {
+  if (kind == 0) { bleHeadsetTest(); return; }
+  if (kind >= 1 && kind <= 7) {
+    switch (kind) {
+      case 1: bleBeaconBroadcast(BLE_CATEGORY_APPLE); break;
+      case 2: bleBeaconBroadcast(BLE_CATEGORY_XIAOMI); break;
+      case 3: bleBeaconBroadcast(BLE_CATEGORY_HUAWEI); break;
+      case 4: bleBeaconBroadcast(BLE_CATEGORY_GOOGLE); break;
+      case 5: bleBeaconBroadcast(BLE_CATEGORY_MIXED); break;
+      case 6: bleBeaconBroadcast(BLE_CATEGORY_MISC); break;
+      case 7: bleBeaconBroadcast(BLE_CATEGORY_TOY); break;
+    }
+    return;
+  }
+  switch (kind) {
+    case 100: blePopupStart_iOS(); break;
+    case 101: blePopupStart_iOSActionModal(); break;
+    case 102: blePopupStart_iOS17Crash(); break;
+    case 103: blePopupStart_WindowsSwiftPair(); break;
+    case 104: blePopupStart_SamsungEasySetup(); break;
+    case 105: blePopupStart_AndroidFastPair(); break;
+    case 106: blePopupStart_XiaomiFastPair(); break;
+    case 107: blePopupStart_OnePlusFastPair(); break;
+    case 108: blePopupStart_HuaweiFastPair(); break;
+    case 109: blePopupStart_OppoFastPair(); break;
+    case 110: blePopupStart_RealmeFastPair(); break;
+    default: break;
+  }
 }
 
 #endif // BLE_FEATURES_H

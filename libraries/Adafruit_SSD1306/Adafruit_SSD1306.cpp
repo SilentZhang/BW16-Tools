@@ -657,6 +657,7 @@ bool Adafruit_SSD1306::begin(uint8_t vcs, uint8_t addr, bool reset,
             commands as needed by one's own application.
 */
 void Adafruit_SSD1306::drawPixel(int16_t x, int16_t y, uint16_t color) {
+  if (!buffer) return; // 无屏模式：显存未分配时安全忽略
   if ((x >= 0) && (x < width()) && (y >= 0) && (y < height())) {
     // Pixel is in-bounds. Rotate coordinates if needed.
     switch (getRotation()) {
@@ -695,6 +696,7 @@ void Adafruit_SSD1306::drawPixel(int16_t x, int16_t y, uint16_t color) {
             commands as needed by one's own application.
 */
 void Adafruit_SSD1306::clearDisplay(void) {
+  if (!buffer) return; // 无屏模式：显存未分配时安全忽略
   memset(buffer, 0, WIDTH * ((HEIGHT + 7) / 8));
 }
 
@@ -765,7 +767,7 @@ void Adafruit_SSD1306::drawFastHLine(int16_t x, int16_t y, int16_t w,
 */
 void Adafruit_SSD1306::drawFastHLineInternal(int16_t x, int16_t y, int16_t w,
                                              uint16_t color) {
-
+  if (!buffer) return; // 无屏模式：显存未分配时安全忽略
   if ((y >= 0) && (y < HEIGHT)) { // Y coord in bounds?
     if (x < 0) {                  // Clip left
       w += x;
@@ -864,7 +866,7 @@ void Adafruit_SSD1306::drawFastVLine(int16_t x, int16_t y, int16_t h,
 */
 void Adafruit_SSD1306::drawFastVLineInternal(int16_t x, int16_t __y,
                                              int16_t __h, uint16_t color) {
-
+  if (!buffer) return; // 无屏模式：显存未分配时安全忽略
   if ((x >= 0) && (x < WIDTH)) { // X coord in bounds?
     if (__y < 0) {               // Clip top
       __h += __y;
@@ -986,6 +988,7 @@ bool Adafruit_SSD1306::getPixel(int16_t x, int16_t y) {
       y = HEIGHT - y - 1;
       break;
     }
+    if (!buffer) return false;
     return (buffer[x + (y / 8) * WIDTH] & (1 << (y & 7)));
   }
   return false; // Pixel out of bounds
@@ -1008,6 +1011,7 @@ uint8_t *Adafruit_SSD1306::getBuffer(void) { return buffer; }
             of graphics commands, as best needed by one's own application.
 */
 void Adafruit_SSD1306::display(void) {
+  if (!buffer) return; // 无屏模式：显存未分配时安全忽略
   TRANSACTION_START
   static const uint8_t PROGMEM dlist1[] = {
       SSD1306_PAGEADDR,

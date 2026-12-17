@@ -12,6 +12,10 @@
 #define WEB_TEST_SSID "BW16-WebTest"    // 测试AP的SSID名称（无密码）
 #define WEB_TEST_CHANNEL 1               // 测试AP的信道
 
+// 无屏模式：1 = 开机跳过时钟与按键菜单，直接启动 WebUI 控制台（AP 模式）
+// 屏幕损坏或需要纯网页控制时设为 1；屏幕恢复后改回 0 即可恢复原有菜单流程
+#define WEBUI_HEADLESS_BOOT 1
+
 // 配置说明：
 // 1. SSID名称：显示在WiFi列表中的网络名称
 // 2. 密码：连接AP时需要的密码
