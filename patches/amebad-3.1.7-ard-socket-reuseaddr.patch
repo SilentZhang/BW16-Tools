@@ -1,0 +1,59 @@
+diff --git a/ard_socket.c b/ard_socket.c
+index ff904c9..671455e 100644
+--- a/ard_socket.c
++++ b/ard_socket.c
+@@ -193,6 +193,7 @@ int set_nonblocking(int fd) {
+ int start_server(uint16_t port, uint8_t protMode) {
+     int _sock;
+     int timeout;
++    int enable = 1;
+     //create socket
+     if (protMode == 0) {
+         timeout = 3000;
+@@ -211,6 +212,10 @@ int start_server(uint16_t port, uint8_t protMode) {
+         return -1;
+     }
+ 
++    /* Allow rebinding a listener while old connections are in TIME_WAIT */
++    enable = 1;
++    setsockopt(_sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
++
+     // initialize structure dest
+     struct sockaddr_in localHost;
+     memset(&localHost, 0, sizeof(localHost));
+@@ -222,6 +227,7 @@ int start_server(uint16_t port, uint8_t protMode) {
+     // Assign a port number to socket
+     if (bind(_sock, ((struct sockaddr *)&localHost), sizeof(localHost)) < 0) {
+         printf("\r\n ERROR on binding\r\n");
++        close_socket(_sock);
+         return -1;
+     }
+     //lwip_fcntl(_sock, F_SETFL, O_NONBLOCK);
+@@ -231,6 +237,7 @@ int start_server(uint16_t port, uint8_t protMode) {
+ int start_server_v6(uint16_t port, uint8_t protMode) {
+     int _sock;
+     int timeout;
++    int enable = 1;
+ 
+     //create socket
+     if (protMode == 0) {
+@@ -251,6 +258,10 @@ int start_server_v6(uint16_t port, uint8_t protMode) {
+         return -1;
+     }
+ 
++    /* Allow rebinding a listener while old connections are in TIME_WAIT */
++    enable = 1;
++    setsockopt(_sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
++
+     // initialize structure dest
+     struct sockaddr_in6 localHost;
+     memset(&localHost, 0, sizeof(localHost));
+@@ -261,7 +272,7 @@ int start_server_v6(uint16_t port, uint8_t protMode) {
+     // Assign a port number to socket
+     if (bind(_sock, (struct sockaddr *)&localHost, sizeof(localHost)) < 0) {
+         printf("\r\n [ERROR] Bind socket failed\n");
+-        closesocket(_sock);
++        close_socket(_sock);
+         return -1;
+     }
+     //lwip_fcntl(_sock, F_SETFL, O_NONBLOCK);

@@ -405,6 +405,8 @@ unsigned long g_quickCaptureStartMs = 0;
 // WebUI 联网状态（STA 模式连接默认 WiFi，BLE 设备名广播 IP）
 bool g_webUiStaMode = false;
 bool g_webUiWifiDriverInited = false; // Arduino WiFi 驱动是否已初始化过（决定是否重新 wifi_off）
+int g_webUiStaChannel = 0; // STA 连接路由器时所在信道
+unsigned long g_webTaskDeadline = 0; // Web 启动任务的自动停止时间点（0=不限）
 bool g_staReconnectNeeded = false;
 bool g_bleIpAdvActive = false;
 String g_webUiIpStr = "192.168.1.1";
@@ -4816,8 +4818,10 @@ void sendBeaconOnChannel(int channel, const char* ssid, int cloneCount, int send
     for (int x = 0; x < sendCount; x++) {
       wifi_tx_beacon_frame(tempMac, (void *)BROADCAST_MAC, fakeSsidCstr);
       if (delayMs > 0) delay(delayMs);
+      else if ((x & 3) == 3) delay(1);
     }
     if (delayMs > 0) delay(delayMs * 2); // 克隆之间的延时
+    else delay(2);
   }
 }
 
@@ -4950,11 +4954,10 @@ void RequestFlood() {
       arflen = wifi_build_auth_req(staMac, (void*)target.bssid, arf);
       asflen = wifi_build_assoc_req(staMac, (void*)target.bssid, target.ssid.c_str(), asf);
 
-      // 突发：大幅增加发包数量，提高攻击强度
+      // 突发发送；小延时避免驱动 skb 缓冲池耗尽
       for (int i = 0; i < 20; i++) { wifi_tx_raw_frame(&arf, arflen); }
       for (int i = 0; i < 25; i++) { wifi_tx_raw_frame(&asf, asflen); }
-      
-      // 移除目标间延时，提高攻击效率
+      delay(2);
     }
   }
 }
@@ -5054,6 +5057,7 @@ void LinkJammer() {
       
       // 对每个目标发送帧，按信道分组优化效率
       for (const auto& target : targets) {
+        if (g_taskStop) return;
         // 大幅提高突发发送速率，最大化攻击效果
         for (int i = 0; i < 25; i++) {
           wifi_tx_raw_frame((void*)&target.bf, target.blen);
@@ -5061,9 +5065,10 @@ void LinkJammer() {
         for (int i = 0; i < 30; i++) {
           wifi_tx_raw_frame((void*)&target.prf, target.prlen);
         }
-        // 移除目标间延时，提高攻击效率
+        // 小延时，避免 WiFi 驱动 skb 缓冲耗尽（alloc_skb Wait for skbdata）
+        delay(2);
       }
-      // 移除信道间延时，实现最高攻击速率
+      delay(3);
     }
   }
 }
@@ -5164,6 +5169,7 @@ void BeaconTamper() {
       
       // 对每个目标发送帧，按信道分组优化效率
       for (const auto& target : targets) {
+        if (g_taskStop) return;
         // 大幅提高突发发送速率，最大化攻击效果
         for (int i = 0; i < 25; i++) {
           wifi_tx_raw_frame((void*)&target.bf, target.blen);
@@ -5171,9 +5177,10 @@ void BeaconTamper() {
         for (int i = 0; i < 30; i++) {
           wifi_tx_raw_frame((void*)&target.prf, target.prlen);
         }
-        // 移除目标间延时，提高攻击效率
+        // 小延时，避免 WiFi 驱动 skb 缓冲耗尽（alloc_skb Wait for skbdata）
+        delay(2);
       }
-      // 移除信道间延时，实现最高攻击速率
+      delay(3);
     }
   }
 }
@@ -5197,8 +5204,10 @@ void sendBeaconOnChannelWeb(int channel, const char* ssid, int cloneCount, int s
     for (int x = 0; x < sendCount; x++) {
       wifi_tx_raw_frame(&bf, blen);
       if (delayMs > 0) delay(delayMs);
+      else if ((x & 3) == 3) delay(1);
     }
     if (delayMs > 0) delay(delayMs * 2); // 克隆之间的延时
+    else delay(2);
   }
 }
 
@@ -6546,6 +6555,15 @@ void loop() {
         handleWebClient(client);
       }
     }
+    // 到达设定运行时长自动停止，避免 STA 模式下信道切换导致控制页永久失联
+    if (g_webTaskDeadline != 0 && (long)(millis() - g_webTaskDeadline) >= 0) {
+      Serial.println("[WebTask] 解认证攻击到达设定时长，自动停止");
+      stopAttack();
+      g_webTaskDeadline = 0;
+      stopAttackLED();
+      restoreWebUiChannel();
+      return;
+    }
     if (!g_deauthState.running) return; // 网页已请求停止攻击
     switch (g_deauthState.mode) {
       case ATTACK_SINGLE:
@@ -6597,6 +6615,13 @@ void loop() {
       deauthAndSniff(); // 初始化状态机
     }
     
+    // 抓包到达设定运行时长：强制触发握手抓包原有超时清理流程
+    if (g_webTaskDeadline != 0 && (long)(millis() - g_webTaskDeadline) >= 0 &&
+        (readyToSniff || hs_sniffer_running || sniffer_active)) {
+      g_overallCaptureStartTime = millis() - 61000UL;
+      g_webTaskDeadline = 0;
+    }
+
     // 持续更新非阻塞抓包状态机（WebUI模式）
     if (sniffer_active) {
       deauthAndSniff_update();
@@ -6944,6 +6969,7 @@ void disconnectWiFi() {
 
 // 清理客户端连接
 void cleanupClients(int maxClients = 10) {
+  if (!web_server_active) return;
   Serial.println("清理客户端连接...");
   for (int i = 0; i < maxClients; i++) {
     WiFiClient client = web_server.available();
@@ -7033,12 +7059,23 @@ void startWebUIServices(IPAddress apIp) {
     dns_server_active = false;
   }
   
-  // 启动Web服务
-  web_server.begin();
-  web_server_active = true;
-  web_ui_active = true;
-  
-  Serial.println("Web UI服务启动完成");
+  // 启动Web服务（绑定失败时短暂重试，例如旧连接残留）
+  bool bound = false;
+  for (int attempt = 0; attempt < 3 && !bound; attempt++) {
+    web_server.begin();
+    bound = (web_server.connected() != 0);
+    if (!bound) {
+      Serial.println("[WebUI] Web服务绑定端口失败，重试...");
+      delay(500);
+    }
+  }
+  web_server_active = bound;
+  web_ui_active = bound;
+  if (bound) {
+    Serial.println("Web UI服务启动完成");
+  } else {
+    Serial.println("[WebUI] Web服务启动失败：端口绑定失败");
+  }
 }
 
 // 显示钓鱼状态信息
@@ -7261,9 +7298,14 @@ static bool webUiWifiConfigured() {
 static bool connectWebUiSta(unsigned long timeoutMs, IPAddress& outIp) {
   Serial.print("[WebUI] 正在连接默认 WiFi: ");
   Serial.println(CLOCK_WIFI_SSID);
-  stopWebServer();
-  stopDNSServer();
-  cleanupClients();
+  // STA 重连时保留现有监听 socket，避免关闭后 80 端口处于 TIME_WAIT 导致再次绑定失败
+  if (!g_webUiStaMode || !web_ui_active) {
+    stopWebServer();
+    stopDNSServer();
+    cleanupClients();
+  } else {
+    stopDNSServer();
+  }
   if (!g_webUiWifiDriverInited) {
     // 首次连接：WiFi 驱动尚未初始化，按官方示例 wifi_off 后由 WiFi.begin 完成初始化
     wifi_off();
@@ -7271,39 +7313,61 @@ static bool connectWebUiSta(unsigned long timeoutMs, IPAddress& outIp) {
   } else {
     // 已初始化过：只断开 STA 再重连，避免 wifi_off 后 WiFiDrv 不再调用 wifi_on 导致 netif 处于 DOWN
     WiFi.disconnect();
-    delay(200);
+    delay(300);
+    unsigned long td = millis();
+    while (WiFi.status() == WL_CONNECTED && (millis() - td) < 2000) {
+      delay(100);
+    }
   }
   g_webUiWifiDriverInited = true;
   const char* pass = CLOCK_WIFI_PASS;
-  if (pass != NULL && pass[0] != '\0') {
-    WiFi.begin((char*)CLOCK_WIFI_SSID, pass);
-  } else {
-    WiFi.begin((char*)CLOCK_WIFI_SSID);
-  }
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeoutMs) {
-    delay(200);
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[WebUI] 默认 WiFi 连接失败");
-    WiFi.disconnect();
-    return false;
-  }
+  bool connected = false;
   IPAddress ip(0, 0, 0, 0);
-  t0 = millis();
-  while ((millis() - t0) < 10000) {
-    ip = WiFi.localIP();
-    if (ip[0] != 0 && ip[0] != 255) break;
-    delay(200);
+  for (int attempt = 0; attempt < 2 && !connected; attempt++) {
+    if (attempt > 0) {
+      Serial.println("[WebUI] 重试连接默认 WiFi...");
+      WiFi.disconnect();
+      delay(400);
+    }
+    if (pass != NULL && pass[0] != '\0') {
+      WiFi.begin((char*)CLOCK_WIFI_SSID, pass);
+    } else {
+      WiFi.begin((char*)CLOCK_WIFI_SSID);
+    }
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeoutMs) {
+      delay(200);
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[WebUI] 默认 WiFi 连接失败");
+      WiFi.disconnect();
+      continue;
+    }
+    ip = IPAddress(0, 0, 0, 0);
+    t0 = millis();
+    while ((millis() - t0) < 10000) {
+      ip = WiFi.localIP();
+      if (ip[0] != 0 && ip[0] != 255) break;
+      delay(200);
+    }
+    if (ip[0] == 0) {
+      Serial.println("[WebUI] DHCP 获取 IP 失败");
+      WiFi.disconnect();
+      continue;
+    }
+    connected = true;
   }
-  if (ip[0] == 0) {
-    Serial.println("[WebUI] DHCP 获取 IP 失败");
-    WiFi.disconnect();
+  if (!connected) {
     return false;
   }
   outIp = ip;
+  int ch = 0;
+  wifi_get_channel(&ch);
+  if (ch > 0) g_webUiStaChannel = ch;
   Serial.print("[WebUI] STA 已连接，IP: ");
-  Serial.println(ip);
+  Serial.print(ip);
+  Serial.print(" 信道: ");
+  Serial.println(ch);
   delay(300); // 等待 ARP/路由就绪
   return true;
 }
@@ -7483,7 +7547,14 @@ void restoreWebUiStaConnection() {
   if (connectWebUiSta(WEBUI_STA_CONNECT_TIMEOUT_MS, newIp)) {
     g_webUiStaSsid = CLOCK_WIFI_SSID;
     g_webUiIpStr = ipToString(newIp);
-    startWebUIServices(newIp);
+    if (!web_server_active) {
+      startWebUIServices(newIp);
+    } else {
+      // 复用仍然有效的监听 socket，不重新绑定 80 端口
+      dns_server_active = false;
+      web_ui_active = true;
+      Serial.println("[WebUI] 复用现有Web服务监听，无需重新绑定端口");
+    }
     startWebUILED();
     if (g_webUiIpStr != oldIpStr) {
       Serial.print("[WebUI] IP 已变化，新访问地址: http://");
@@ -8034,6 +8105,10 @@ static void sendJsonResponse(WiFiClient& client, const String& json, int code = 
 
 // 阻塞式旧功能运行期间，继续处理 Web 控制台请求（状态查询、停止等）
 void serviceWebDuringTask() {
+  // 到达预设运行时长后自动停止阻塞式任务，避免页面永久失联
+  if (g_webTaskDeadline != 0 && (long)(millis() - g_webTaskDeadline) >= 0) {
+    g_taskStop = true;
+  }
   if (!(web_ui_active && web_server_active)) return;
   static unsigned long lastCheck = 0;
   unsigned long now = millis();
@@ -8079,6 +8154,19 @@ static String getFormParam(const String& request, const char* key) {
   int end = body.indexOf('&', pos);
   String val = body.substring(pos + needle.length(), end < 0 ? body.length() : end);
   return urlDecode(val);
+}
+
+// 解析任务运行时长（秒），返回截止时间戳（毫秒）；0 表示不限
+// 未携带 duration 参数时：STA 模式默认 60 秒自动停止，AP 模式不限
+static unsigned long computeTaskDeadline(const String& request) {
+  String d = getFormParam(request, "duration");
+  if (d.length() == 0) {
+    return g_webUiStaMode ? (millis() + 60000UL) : 0UL;
+  }
+  long sec = d.toInt();
+  if (sec <= 0) return 0UL;
+  if (sec > 3600) sec = 3600;
+  return millis() + (unsigned long)sec * 1000UL;
 }
 
 // 解析 idx=0,2,5 请求体并写入 SelectedVector/selectedFlags，返回选中数量
@@ -8317,7 +8405,12 @@ static void restoreWebUiRadioAfterScan() {
     if (connectWebUiSta(WEBUI_STA_CONNECT_TIMEOUT_MS, newIp)) {
       g_webUiIpStr = ipToString(newIp);
       g_webUiStaSsid = CLOCK_WIFI_SSID;
-      startWebUIServices(newIp);
+      if (!web_server_active) {
+        startWebUIServices(newIp);
+      } else {
+        dns_server_active = false;
+        web_ui_active = true;
+      }
       startWebUILED();
       bleStartIpAdvertise(g_webUiIpStr);
       Serial.print("[WebUI] 扫描后已恢复 STA 连接，IP: ");
@@ -8524,6 +8617,7 @@ void handleWebUI() {
     }
     g_activeWebTask = WTASK_NONE;
     g_taskStop = false;
+    g_webTaskDeadline = 0;
     stopAttackLED();
     if (task == WTASK_BLE) {
       bleRestoreIpAdvertise();
@@ -8532,6 +8626,33 @@ void handleWebUI() {
     }
     Serial.println("[WebTask] 任务已结束");
     return;
+  }
+
+  // 检测/监视/自定义信标到达设定运行时长自动停止并恢复网络
+  if (g_webTaskDeadline != 0 && (long)(millis() - g_webTaskDeadline) >= 0) {
+    bool anyStopped = false;
+    if (g_detectWebRunning) {
+      Serial.println("[WebTask] 攻击帧检测到达设定时长，自动停止");
+      stopAttackDetectWeb();
+      anyStopped = true;
+    }
+    if (g_monitorWebRunning) {
+      Serial.println("[WebTask] 数据包监视到达设定时长，自动停止");
+      stopMonitorWeb();
+      anyStopped = true;
+    }
+    if (beaconAttackRunning) {
+      Serial.println("[WebTask] 自定义信标到达设定时长，自动停止");
+      beaconAttackRunning = false;
+      becaonstate = 0;
+      stopAttackLED();
+      anyStopped = true;
+    }
+    g_webTaskDeadline = 0;
+    if (anyStopped) {
+      restoreWebUiChannel();
+      return;
+    }
   }
 
   // 非阻塞攻击状态推进
@@ -8944,6 +9065,7 @@ void handleWebClient(WiFiClient& client) {
 
     // 启动自定义信标攻击
     if (ssid.length() > 0) {
+      g_webTaskDeadline = computeTaskDeadline(request);
       startCustomBeaconFromWeb(ssid);
       String resp = "{\"success\":true,\"message\":\"custom beacon started\"}";
       String hdr = "HTTP/1.1 200 OK\r\n";
@@ -8979,6 +9101,7 @@ void handleWebClient(WiFiClient& client) {
     g_webScanRequested = false;
     g_deepScanRequested = false;
     g_taskStop = true; // 通知阻塞式任务在下一轮退出
+    g_webTaskDeadline = 0;
     if (g_deauthState.running) stopAttack();
     if (readyToSniff || hs_sniffer_running) {
       readyToSniff = false;
@@ -9125,6 +9248,7 @@ void handleWebClient(WiFiClient& client) {
       } else if (mode == "all" && scan_results.empty()) {
         sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_target\"}", 400);
       } else {
+        g_webTaskDeadline = computeTaskDeadline(request);
         smartTargets.clear();
         if (mode == "multi" || mode == "stable_multi" || mode == "stable") {
           startMultiAttack();
@@ -9159,6 +9283,7 @@ void handleWebClient(WiFiClient& client) {
         sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_target\"}", 400);
       } else {
         g_taskStop = false;
+        g_webTaskDeadline = computeTaskDeadline(request);
         if (mode == "random") g_pendingWebTask = WTASK_BEACON_RANDOM;
         else if (mode == "stable") g_pendingWebTask = WTASK_BEACON_STABLE;
         else g_pendingWebTask = WTASK_BEACON_CLONE;
@@ -9172,6 +9297,7 @@ void handleWebClient(WiFiClient& client) {
       sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_target\"}", 400);
     } else {
       g_taskStop = false;
+      g_webTaskDeadline = computeTaskDeadline(request);
       g_pendingWebTask = WTASK_LINK_JAMMER;
       sendJsonResponse(client, "{\"ok\":true}");
     }
@@ -9182,6 +9308,7 @@ void handleWebClient(WiFiClient& client) {
       sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_target\"}", 400);
     } else {
       g_taskStop = false;
+      g_webTaskDeadline = computeTaskDeadline(request);
       g_pendingWebTask = WTASK_BEACON_TAMPER;
       sendJsonResponse(client, "{\"ok\":true}");
     }
@@ -9192,6 +9319,7 @@ void handleWebClient(WiFiClient& client) {
       sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_target\"}", 400);
     } else {
       g_taskStop = false;
+      g_webTaskDeadline = computeTaskDeadline(request);
       g_pendingWebTask = WTASK_REQUEST_FLOOD;
       sendJsonResponse(client, "{\"ok\":true}");
     }
@@ -9199,10 +9327,12 @@ void handleWebClient(WiFiClient& client) {
     if (isAnyTaskRunning()) {
       sendJsonResponse(client, "{\"ok\":false,\"error\":\"busy\"}", 400);
     } else {
+      g_webTaskDeadline = computeTaskDeadline(request);
       startAttackDetectWeb();
       sendJsonResponse(client, "{\"ok\":true}");
     }
   } else if (method == "POST" && path == "/api/detect/stop") {
+    g_webTaskDeadline = 0;
     stopAttackDetectWeb();
     sendJsonResponse(client, "{\"ok\":true}");
   } else if (method == "POST" && path == "/api/detect/group") {
@@ -9213,10 +9343,12 @@ void handleWebClient(WiFiClient& client) {
     if (isAnyTaskRunning()) {
       sendJsonResponse(client, "{\"ok\":false,\"error\":\"busy\"}", 400);
     } else {
+      g_webTaskDeadline = computeTaskDeadline(request);
       startMonitorWeb();
       sendJsonResponse(client, "{\"ok\":true}");
     }
   } else if (method == "POST" && path == "/api/monitor/stop") {
+    g_webTaskDeadline = 0;
     stopMonitorWeb();
     sendJsonResponse(client, "{\"ok\":true}");
   } else if (method == "POST" && path == "/api/monitor/channel") {
@@ -9286,6 +9418,7 @@ void handleWebClient(WiFiClient& client) {
         resetGlobalHandshakeData();
         readyToSniff = true;
         hs_sniffer_running = true;
+        g_webTaskDeadline = computeTaskDeadline(request);
         startHandshakeLED();
         sendJsonResponse(client, "{\"ok\":true,\"mode\":" + String(quick_capture_mode) + "}");
       }
@@ -9301,12 +9434,14 @@ void handleWebClient(WiFiClient& client) {
       } else {
         g_pendingBleKind = k;
         g_taskStop = false;
+        g_webTaskDeadline = computeTaskDeadline(request);
         g_pendingWebTask = WTASK_BLE;
         sendJsonResponse(client, "{\"ok\":true,\"kind\":" + String(k) + "}");
       }
     }
   } else if (method == "POST" && path == "/api/ble/stop") {
     g_taskStop = true;
+    g_webTaskDeadline = 0;
     sendJsonResponse(client, "{\"ok\":true}");
   } else if (method == "POST" && path == "/handshake/scan") {
     // Graceful scan: stop AP services, perform scan, restart AP, results kept

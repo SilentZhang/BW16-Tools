@@ -1972,28 +1972,20 @@ void bleIpAdvWatchdog() {
   if (!g_bleIpAdvActive || g_webUiIpStr.length() == 0) return;
   if (g_activeWebTask == WTASK_BLE || g_pendingWebTask == WTASK_BLE) return;
   static unsigned long lastCheck = 0;
-  static unsigned long lastRefresh = 0;
   static bool wasConnected = false;
   unsigned long now = millis();
   if (now - lastCheck < 1000) return;
   lastCheck = now;
-  if (lastRefresh == 0) lastRefresh = now;
   bool conn = BLE.connected(0);
   if (conn) {
-    // 有人点了连接：立即断开，避免连接态导致广播停止
+    // 有人点了连接：断开，避免连接态导致广播停止
     le_disconnect(0);
     wasConnected = true;
     return;
   }
   if (wasConnected) {
+    // 断开后重新开始广播
     wasConnected = false;
-    bleWriteIpAdv(g_webUiIpStr, true);
-    lastRefresh = now;
-    return;
-  }
-  // 每 8 秒刷新一次广播数据，防止因射频/共存切换导致广播停止
-  if (now - lastRefresh >= 8000) {
-    lastRefresh = now;
     bleWriteIpAdv(g_webUiIpStr, true);
   }
 #endif

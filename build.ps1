@@ -1,8 +1,18 @@
 param(
-    [string]$Fqbn = "realtek:AmebaD:Ai-Thinker_BW16"
+    [string]$Fqbn = "realtek:AmebaD:Ai-Thinker_BW16",
+    [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
+
+# Ensure required AmebaD core patches are applied (socket reuseaddr, BLE timeout, etc.)
+$patchScript = Join-Path $PSScriptRoot "apply-core-patch.ps1"
+if (Test-Path $patchScript) {
+    $LASTEXITCODE = 0
+    & $patchScript
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
 $arduinoCli = (Get-Command arduino-cli -ErrorAction Stop).Source
 $tempRoot = Join-Path $env:TEMP "BW16-Tools"
 $buildPath = Join-Path $tempRoot "build"
@@ -40,8 +50,11 @@ $compileArgs = @(
     (Join-Path $PSScriptRoot "libraries")
     "--build-path"
     $buildPath
-    $sketchCopy
 )
+if ($Clean) {
+    $compileArgs += "--clean"
+}
+$compileArgs += $sketchCopy
 
 & $arduinoCli @compileArgs
 if ($LASTEXITCODE -ne 0) {

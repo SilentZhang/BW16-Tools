@@ -15,6 +15,10 @@ $jobs = @(
     @{
         Patch = "patches\amebad-3.1.7-ble-gap-timeout.patch"
         Dir   = Join-Path $AmebaDRoot "libraries\BLE\src"
+    },
+    @{
+        Patch = "patches\amebad-3.1.7-ard-socket-reuseaddr.patch"
+        Dir   = Join-Path $AmebaDRoot "cores\ambd"
     }
 )
 

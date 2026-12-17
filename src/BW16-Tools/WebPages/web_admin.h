@@ -69,7 +69,7 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
       const ssid=$('ssid').value.trim(); if(!ssid){show('请输入SSID');return}
       if(!confirm('点击确定将提交攻击请求，同时会关闭当前接入点。停止Web UI可结束攻击')) return;
       const band=document.querySelector('input[name="band"]:checked').value;
-      const body='ssid='+encodeURIComponent(ssid)+'&band='+encodeURIComponent(band);
+      const body=withDur('ssid='+encodeURIComponent(ssid)+'&band='+encodeURIComponent(band));
       try { fetch('/custom-beacon',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body}); } catch(e) {}
       show('已开始攻击，将断开此接入点连接！');
     }
@@ -232,6 +232,9 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
     function checkedIdx(){
       return Array.from(document.querySelectorAll('.ap-chk:checked')).map(el=>el.value).join(',');
     }
+    function taskDur(){ const el=$('task-duration'); return el && el.value!=='' ? el.value : '30'; }
+    function withDur(body){ return withDurRaw(body)+'duration='+encodeURIComponent(taskDur()); }
+    function withDurRaw(body){ return body ? body+'&' : ''; }
     function postApi(url,body,okMsg){
       return fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body||''})
         .then(r=>r.json()).then(d=>{
@@ -244,28 +247,28 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
       const checked=checkedIdx();
       if(!checked){ show('请先勾选至少一个目标 AP'); return; }
       const mode=$('deauth-mode').value;
-      postApi('/api/deauth/start','idx='+encodeURIComponent(checked)+'&mode='+encodeURIComponent(mode),'解认证攻击已启动');
+      postApi('/api/deauth/start',withDur('idx='+encodeURIComponent(checked)+'&mode='+encodeURIComponent(mode)),'解认证攻击已启动');
     }
     function startBeaconMode(){
       const mode=$('beacon-mode').value, band=$('beacon-band').value, checked=checkedIdx();
       if((mode==='clone'||mode==='stable') && !checked){ show('请先勾选至少一个目标 AP'); return; }
-      postApi('/api/beacon/start','idx='+encodeURIComponent(checked)+'&mode='+encodeURIComponent(mode)+'&band='+encodeURIComponent(band),'信标攻击已启动');
+      postApi('/api/beacon/start',withDur('idx='+encodeURIComponent(checked)+'&mode='+encodeURIComponent(mode)+'&band='+encodeURIComponent(band)),'信标攻击已启动');
     }
     function startJammer(){
       const checked=checkedIdx();
       if(!checked){ show('请先勾选目标 AP'); return; }
-      postApi('/api/jammer/start','idx='+encodeURIComponent(checked),'连接干扰已启动');
+      postApi('/api/jammer/start',withDur('idx='+encodeURIComponent(checked)),'连接干扰已启动');
     }
     function startTamper(){
       const checked=checkedIdx();
       if(!checked){ show('请先勾选目标 AP'); return; }
       if(!confirm('此功能可能导致附近部分设备网卡异常，请谨慎使用！确定继续？')) return;
-      postApi('/api/tamper/start','idx='+encodeURIComponent(checked),'广播黑洞已启动');
+      postApi('/api/tamper/start',withDur('idx='+encodeURIComponent(checked)),'广播黑洞已启动');
     }
     function startFlood(){
       const checked=checkedIdx();
       if(!checked){ show('请先勾选目标 AP'); return; }
-      postApi('/api/flood/start','idx='+encodeURIComponent(checked),'AP洪水攻击已启动');
+      postApi('/api/flood/start',withDur('idx='+encodeURIComponent(checked)),'AP洪水攻击已启动');
     }
     let deepScanRetry=0;
     function startDeepScan(){
@@ -291,10 +294,10 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
         else $('deepscan-status').textContent='等待超时，请手动重连 WiFi 后刷新页面';
       });
     }
-    function startDetect(){ postApi('/api/detect/start','','攻击帧检测已启动'); }
+    function startDetect(){ postApi('/api/detect/start',withDur(''),'攻击帧检测已启动'); }
     function stopDetect(){ postApi('/api/detect/stop','','检测已停止'); }
     function detectGroup(){ postApi('/api/detect/group','','已切换信道组'); }
-    function startMonitor(){ postApi('/api/monitor/start','','监视器已启动'); }
+    function startMonitor(){ postApi('/api/monitor/start',withDur(''),'监视器已启动'); }
     function stopMonitor(){ postApi('/api/monitor/stop','','监视器已停止'); }
     function monitorChannel(dir){ postApi('/api/monitor/channel','dir='+encodeURIComponent(dir),'已切换信道'); }
     function startPhishing(){
@@ -307,13 +310,13 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
       if(!checked){ show('请先勾选目标 AP'); return; }
       const first=checked.split(',')[0];
       const mode=$('qc-mode').value;
-      postApi('/api/quickcapture/start','idx='+encodeURIComponent(first)+'&mode='+encodeURIComponent(mode),'快速抓包已启动');
+      postApi('/api/quickcapture/start',withDur('idx='+encodeURIComponent(first)+'&mode='+encodeURIComponent(mode)),'快速抓包已启动');
     }
     function startBle(){
-      postApi('/api/ble/start','kind='+encodeURIComponent($('ble-kind').value),'蓝牙信标已启动');
+      postApi('/api/ble/start',withDur('kind='+encodeURIComponent($('ble-kind').value)),'蓝牙信标已启动');
     }
     function startBlePopup(){
-      postApi('/api/ble/start','kind='+encodeURIComponent($('ble-popup-kind').value),'蓝牙弹窗已启动');
+      postApi('/api/ble/start',withDur('kind='+encodeURIComponent($('ble-popup-kind').value)),'蓝牙弹窗已启动');
     }
     function drawMonitorChart(hist){
       const c=$('monitor-chart'); if(!c) return;
@@ -432,6 +435,12 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
           <button class="btn btn-primary" onclick="scanWifi()">🔍 扫描 WiFi</button>
           <button class="btn btn-danger" onclick="stopAll()">🛑 停止全部</button>
         </div>
+        <div class="row" style="margin-top:10px;">
+          <label style="display:inline-block;margin:0 6px 0 0;">自动停止(秒)</label>
+          <input id="task-duration" type="number" min="0" max="3600" value="30" style="width:90px;padding:6px;border:1px solid #ccc;border-radius:6px;">
+          <span class="muted">0=不限</span>
+        </div>
+        <div class="muted">STA 模式下切换信道的攻击会短暂断开本页，到达设定时间后会自动停止并恢复连接</div>
         <div id="scan-status" class="muted" style="margin-top:8px;">尚未扫描</div>
         <div id="attack-status" class="status" style="display:none; margin-top:10px;"></div>
       </div>
