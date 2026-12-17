@@ -12,9 +12,35 @@
 #define WEB_TEST_SSID "BW16-WebTest"    // 测试AP的SSID名称（无密码）
 #define WEB_TEST_CHANNEL 1               // 测试AP的信道
 
-// 无屏模式：1 = 开机跳过时钟与按键菜单，直接启动 WebUI 控制台（AP 模式）
+// 无屏模式：1 = 开机跳过时钟与按键菜单，直接启动 WebUI 控制台
 // 屏幕损坏或需要纯网页控制时设为 1；屏幕恢复后改回 0 即可恢复原有菜单流程
 #define WEBUI_HEADLESS_BOOT 1
+
+// WebUI 联网方式：
+// 1 = 开机连接 wifi_config.h 中的默认 WiFi（STA 模式，与时钟校时使用同一组 CLOCK_WIFI_SSID/PASS），
+//     并通过 BLE 设备名广播本机 IP（形如 BW16-192.168.x.x），同一局域网设备可访问 http://IP 控制设备；
+//     连接失败时自动回退到自建 AP 模式（WEB_UI_SSID）。
+// 0 = 始终使用自建 AP 模式
+#define WEBUI_STA_MODE 1
+
+// STA 连接等待超时（毫秒），含 DHCP 获取 IP 的时间
+#define WEBUI_STA_CONNECT_TIMEOUT_MS 15000
+
+// BLE 设备名广播本机 IP：1 = 开启（默认），0 = 关闭
+#define WEBUI_BLE_IP_ADV 1
+
+// 复用 wifi_config.h 中为时钟校时预留的默认 WiFi 凭据
+#if defined(__has_include)
+#  if __has_include("wifi_config.h")
+#    include "wifi_config.h"
+#  endif
+#endif
+#ifndef CLOCK_WIFI_SSID
+#define CLOCK_WIFI_SSID ""
+#endif
+#ifndef CLOCK_WIFI_PASS
+#define CLOCK_WIFI_PASS ""
+#endif
 
 // 配置说明：
 // 1. SSID名称：显示在WiFi列表中的网络名称

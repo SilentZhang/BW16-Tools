@@ -331,6 +331,10 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
     }
     function pollStatus(){
       fetch('/api/status').then(r=>r.json()).then(d=>{
+        const na=$('net-addr');
+        if(na && d.ip){
+          na.textContent='访问地址：http://'+d.ip+'（'+(d.staMode?('已连接 WiFi: '+d.wifiSsid):'AP 热点')+'）'+(d.bleIpAdv?(' · BLE 广播名 BW16-'+d.ip):'');
+        }
         const box=$('attack-status');
         if(box){
           box.style.display='block';
@@ -422,7 +426,8 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
     <div class="page active" id="page-console">
       <h2>🎮 Web 控制台</h2>
       <div class="card">
-        <div class="status">AP 地址：http://192.168.1.1</div>
+        <div class="status" id="net-addr">访问地址：http://192.168.1.1</div>
+        <div class="muted">默认使用 STA 模式连接路由器 WiFi，并通过 BLE 设备名「BW16-本机IP」广播地址；连接失败时回退为 AP 热点</div>
         <div class="row" style="margin-top:12px;">
           <button class="btn btn-primary" onclick="scanWifi()">🔍 扫描 WiFi</button>
           <button class="btn btn-danger" onclick="stopAll()">🛑 停止全部</button>

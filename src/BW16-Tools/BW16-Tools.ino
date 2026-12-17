@@ -166,6 +166,9 @@ void bleStartWebTask(int kind);
 
 // ===== WebUI 任务调度 =====
 void handleWebClient(WiFiClient& client);
+void bleStartIpAdvertise(const String& ip);
+void bleRestoreIpAdvertise();
+void restoreWebUiStaConnection();
 void serviceWebDuringTask();
 void restoreWebUiChannel();
 void startAttackDetectWeb();
@@ -398,6 +401,12 @@ unsigned long g_detectWebDwellStartMs = 0;
 bool g_detectWebSeenInDwell = false;
 unsigned long g_monitorWebLastHistMs = 0;
 unsigned long g_quickCaptureStartMs = 0;
+// WebUI 联网状态（STA 模式连接默认 WiFi，BLE 设备名广播 IP）
+bool g_webUiStaMode = false;
+bool g_staReconnectNeeded = false;
+bool g_bleIpAdvActive = false;
+String g_webUiIpStr = "192.168.1.1";
+String g_webUiStaSsid = "";
 
 // 快速抓包相关变量
 bool quick_capture_active = false;
@@ -6316,6 +6325,11 @@ void setup() {
   DEBUG_SER_INIT();
   
   Serial.println("初始化WiFi...");
+#if WEBUI_HEADLESS_BOOT && WEBUI_STA_MODE
+  // 无屏 STA 模式：由 startWebUI() 直接连接默认 WiFi（WiFi.begin 自行初始化 STA 接口），
+  // 跳过 AP 初始化与开机扫描，避免干扰 STA 连接并节省启动时间
+  Serial.println("[HEADLESS] STA 模式：跳过 AP 初始化与初始扫描");
+#else
   // 启动阶段只把 WiFi 驱动初始化到 AP 模式，不调用 apbegin()。
   // 若这里用 STA 模式，后续功能启动 AP 时（Web UI 等）会在
   // wifi_start_ap() 内部卡死在 "Starting AP ..."。
@@ -6329,6 +6343,7 @@ void setup() {
   // 启动阶段进行一次快速非阻塞扫描（带超时）
   Serial.println("执行初始WiFi扫描...");
   scanNetworks();
+#endif
 
 #ifdef DEBUG
   for (uint i = 0; i < scan_results.size(); i++) {
@@ -6582,6 +6597,14 @@ void loop() {
     if (sniffer_active) {
       deauthAndSniff_update();
     }
+
+    // STA 模式下抓包结束（信道/连接可能已变化）后标记重连默认 WiFi
+    static bool webWasCapturing = false;
+    bool webCaptureActive = (readyToSniff || hs_sniffer_running);
+    if (g_webUiStaMode && webWasCapturing && !webCaptureActive) {
+      g_staReconnectNeeded = true;
+    }
+    webWasCapturing = webCaptureActive;
 
     handleWebUI();
     return;
@@ -6997,10 +7020,14 @@ void startWebUIServices(IPAddress apIp) {
   stopDNSServer();
   stopWebServer();
   
-  // 启动DNS服务
-  dnsServer.setResolvedIP(apIp[0], apIp[1], apIp[2], apIp[3]);
-  dnsServer.begin();
-  dns_server_active = true;
+  // STA 模式下不需要 Captive Portal DNS；仅 AP 模式启动 DNS
+  if (!g_webUiStaMode) {
+    dnsServer.setResolvedIP(apIp[0], apIp[1], apIp[2], apIp[3]);
+    dnsServer.begin();
+    dns_server_active = true;
+  } else {
+    dns_server_active = false;
+  }
   
   // 启动Web服务
   web_server.begin();
@@ -7116,8 +7143,8 @@ void performWebUIHealthCheck(unsigned long currentTime) {
   if (currentTime - last_health_check >= 30000) { // 每30秒检查一次
     last_health_check = currentTime;
     
-    // 检查Web服务器和DNS服务器状态
-    if (web_ui_active && (!web_server_active || !dns_server_active)) {
+    // 检查Web服务器和DNS服务器状态（STA 模式不启用 DNS）
+    if (web_ui_active && (!web_server_active || (!g_webUiStaMode && !dns_server_active))) {
       Serial.println("检测到Web UI服务异常，自动清理资源...");
       forceCleanupWebUI();
       return;
@@ -7212,9 +7239,66 @@ void forceCleanupWebUI() {
 }
 // ============ Web UI 功能 ============
 
-// 启动Web UI
-void startWebUI() {
-  Serial.println("=== 启动WebUI ===");
+// IPAddress 转字符串
+static String ipToString(const IPAddress& ip) {
+  return String((int)ip[0]) + "." + String((int)ip[1]) + "." + String((int)ip[2]) + "." + String((int)ip[3]);
+}
+
+// 判断 wifi_config.h 是否配置了可用的默认 WiFi
+static bool webUiWifiConfigured() {
+  const char* s = CLOCK_WIFI_SSID;
+  if (s == NULL || s[0] == '\0') return false;
+  if (strcmp(s, "YOUR_WIFI_SSID") == 0) return false;
+  if (strcmp(s, "你的WiFi名称") == 0) return false;
+  return true;
+}
+
+// 以 STA 模式连接默认 WiFi 并等待 DHCP 分配 IP
+static bool connectWebUiSta(unsigned long timeoutMs, IPAddress& outIp) {
+  Serial.print("[WebUI] 正在连接默认 WiFi: ");
+  Serial.println(CLOCK_WIFI_SSID);
+  stopWebServer();
+  stopDNSServer();
+  cleanupClients();
+  wifi_off();
+  delay(500);
+  const char* pass = CLOCK_WIFI_PASS;
+  if (pass != NULL && pass[0] != '\0') {
+    WiFi.begin((char*)CLOCK_WIFI_SSID, pass);
+  } else {
+    WiFi.begin((char*)CLOCK_WIFI_SSID);
+  }
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeoutMs) {
+    delay(200);
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[WebUI] 默认 WiFi 连接失败");
+    WiFi.disconnect();
+    return false;
+  }
+  IPAddress ip(0, 0, 0, 0);
+  t0 = millis();
+  while ((millis() - t0) < 10000) {
+    ip = WiFi.localIP();
+    if (ip[0] != 0 && ip[0] != 255) break;
+    delay(200);
+  }
+  if (ip[0] == 0) {
+    Serial.println("[WebUI] DHCP 获取 IP 失败");
+    WiFi.disconnect();
+    return false;
+  }
+  outIp = ip;
+  Serial.print("[WebUI] STA 已连接，IP: ");
+  Serial.println(ip);
+  delay(300); // 等待 ARP/路由就绪
+  return true;
+}
+
+// 启动 WebUI AP 模式（自建热点）
+static bool startWebUiApMode() {
+  Serial.println("=== 启动WebUI (AP模式) ===");
   Serial.println("关闭原有AP模式...");
   
   // 预检查：确保没有残留的Web UI进程
@@ -7239,7 +7323,6 @@ void startWebUI() {
   Serial.println("清理之前的服务...");
   stopWebServer();
   stopDNSServer();
-  disconnectWiFi();
   cleanupClients();
   
   // 硬复位WiFi到AP模式，避免SDK沿用上次密码配置
@@ -7257,8 +7340,11 @@ void startWebUI() {
     IPAddress apIp = WiFi.localIP();
     Serial.print("IP地址: ");
     Serial.println(apIp);
+    g_webUiStaMode = false;
+    g_webUiStaSsid = "";
+    g_webUiIpStr = ipToString(apIp);
     
-    // 启动Web UI服务
+    // 启动Web UI服务（AP 模式会同时启动 Captive Portal DNS）
     startWebUIServices(apIp);
     
     // 设置WebUI锁定标志，防止再次启动AP模式
@@ -7266,6 +7352,8 @@ void startWebUI() {
     
     // LED控制：绿灯常亮
     startWebUILED();
+    // BLE 设备名广播本机 IP，便于手机端发现
+    bleStartIpAdvertise(g_webUiIpStr);
     
     // 显示运行状态（按需求格式，SSID/密码居中或滚动）
     if (g_displayReady) {
@@ -7325,7 +7413,8 @@ void startWebUI() {
     }
     
     Serial.println("WebUI启动完成，等待客户端连接...");
-    delay(3000);
+    delay(g_displayReady ? 3000 : 500);
+    return true;
   } else {
     Serial.println("WebUI AP模式启动失败!");
     if (g_displayReady) {
@@ -7335,6 +7424,63 @@ void startWebUI() {
       display.display();
     }
     delay(2000);
+    return false;
+  }
+}
+
+// 启动Web UI：优先 STA 连接默认 WiFi，失败则回退 AP 模式
+void startWebUI() {
+  Serial.println("=== 启动WebUI ===");
+  if (web_ui_active || web_server_active || dns_server_active) {
+    Serial.println("检测到残留的Web UI进程，强制清理...");
+    forceCleanupWebUI();
+    delay(500);
+  }
+  stopWebServer();
+  stopDNSServer();
+  cleanupClients();
+
+#if WEBUI_STA_MODE
+  if (webUiWifiConfigured()) {
+    IPAddress ip;
+    if (connectWebUiSta(WEBUI_STA_CONNECT_TIMEOUT_MS, ip)) {
+      g_webUiStaMode = true;
+      g_webUiStaSsid = CLOCK_WIFI_SSID;
+      g_webUiIpStr = ipToString(ip);
+      startWebUIServices(ip);
+      g_webUILocked = true;
+      startWebUILED();
+      bleStartIpAdvertise(g_webUiIpStr);
+      Serial.print("[WebUI] STA 模式启动成功，访问 http://");
+      Serial.println(g_webUiIpStr);
+      delay(g_displayReady ? 1000 : 300);
+      return;
+    }
+    Serial.println("[WebUI] STA 连接失败，回退到 AP 模式");
+  }
+#endif
+  startWebUiApMode();
+}
+
+// STA 模式断线/信道被修改后重连默认 WiFi，并刷新 IP 与 BLE 广播
+void restoreWebUiStaConnection() {
+  if (!g_webUiStaMode || !web_ui_active) return;
+  String oldIpStr = g_webUiIpStr;
+  Serial.println("[WebUI] 重新连接默认 WiFi...");
+  IPAddress newIp;
+  if (connectWebUiSta(WEBUI_STA_CONNECT_TIMEOUT_MS, newIp)) {
+    g_webUiStaSsid = CLOCK_WIFI_SSID;
+    g_webUiIpStr = ipToString(newIp);
+    startWebUIServices(newIp);
+    startWebUILED();
+    if (g_webUiIpStr != oldIpStr) {
+      Serial.print("[WebUI] IP 已变化，新访问地址: http://");
+      Serial.println(g_webUiIpStr);
+    }
+    bleStartIpAdvertise(g_webUiIpStr);
+  } else {
+    Serial.println("[WebUI] STA 重连失败，切换为 AP 模式");
+    startWebUiApMode();
   }
 }
 
@@ -7885,11 +8031,21 @@ void serviceWebDuringTask() {
   if (client) handleWebClient(client);
 }
 
-// 任务结束或停止后，将射频恢复到 WebUI AP 信道
+// 任务结束或停止后恢复 WebUI 网络：AP 模式恢复 AP 信道；STA 模式重连默认 WiFi
 void restoreWebUiChannel() {
-  if (web_ui_active) {
-    wext_set_channel(WLAN0_NAME, WEB_UI_CHANNEL);
+  if (!web_ui_active) return;
+  if (g_webUiStaMode) {
+    g_staReconnectNeeded = true;
+    if (g_activeWebTask == WTASK_NONE && g_pendingWebTask == WTASK_NONE &&
+        !hs_sniffer_running && !readyToSniff && !g_deauthState.running &&
+        !beaconAttackRunning && !g_detectWebRunning && !g_monitorWebRunning) {
+      g_staReconnectNeeded = false;
+      restoreWebUiStaConnection();
+    }
+    return;
   }
+  wext_set_channel(WLAN0_NAME, WEB_UI_CHANNEL);
+  bleRestoreIpAdvertise();
 }
 
 // 是否有任务正在运行（用于阻止冲突的启动请求）
@@ -8142,7 +8298,43 @@ static void setMonitorChannelWeb(int ch) {
   g_packetCount = 0;
 }
 
-// 深度扫描（Web 版）：暂停 AP -> STA 多策略扫描 -> 恢复 AP
+// 扫描/深度扫描结束后恢复 WebUI 网络（STA 重连默认 WiFi，或恢复 AP）
+static void restoreWebUiRadioAfterScan() {
+  if (g_webUiStaMode) {
+    IPAddress newIp;
+    if (connectWebUiSta(WEBUI_STA_CONNECT_TIMEOUT_MS, newIp)) {
+      g_webUiIpStr = ipToString(newIp);
+      g_webUiStaSsid = CLOCK_WIFI_SSID;
+      startWebUIServices(newIp);
+      startWebUILED();
+      bleStartIpAdvertise(g_webUiIpStr);
+      Serial.print("[WebUI] 扫描后已恢复 STA 连接，IP: ");
+      Serial.println(g_webUiIpStr);
+    } else {
+      Serial.println("[WebUI] 扫描后 STA 重连失败，回退 AP 模式");
+      startWebUiApMode();
+    }
+    return;
+  }
+  wifi_off();
+  delay(200);
+  wifi_on(RTW_MODE_AP);
+  delay(300);
+  char channel_str[4];
+  sprintf(channel_str, "%d", WEB_UI_CHANNEL);
+  if (!WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0)) {
+    delay(300);
+    WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0);
+  }
+  IPAddress apIp;
+  unsigned long t0 = millis();
+  do { apIp = WiFi.localIP(); delay(50); } while (apIp[0] == 0 && millis() - t0 < 2000);
+  startWebUIServices(apIp);
+  startWebUILED();
+  bleRestoreIpAdvertise();
+}
+
+// 深度扫描（Web 版）：暂停 AP -> STA 多策略扫描 -> 恢复 WebUI 网络
 void performWebDeepScan() {
   g_deepScanRequested = false;
   g_deepScanning = true;
@@ -8161,24 +8353,10 @@ void performWebDeepScan() {
   performAdvancedDeepScan();
   selectedFlags.assign(scan_results.size(), 0);
   g_scanDone = true;
-  Serial.println("[WebDeepScan] 扫描完成，恢复 Web AP...");
-  wifi_off();
-  delay(200);
-  wifi_on(RTW_MODE_AP);
-  delay(300);
-  char channel_str[4];
-  sprintf(channel_str, "%d", WEB_UI_CHANNEL);
-  if (!WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0)) {
-    delay(300);
-    WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0);
-  }
-  IPAddress apIp;
-  unsigned long t0 = millis();
-  do { apIp = WiFi.localIP(); delay(50); } while (apIp[0] == 0 && millis() - t0 < 2000);
-  startWebUIServices(apIp);
-  startWebUILED();
+  Serial.println("[WebDeepScan] 扫描完成，恢复 WebUI 网络...");
+  restoreWebUiRadioAfterScan();
   g_deepScanning = false;
-  Serial.println("[WebDeepScan] Web AP 已恢复");
+  Serial.println("[WebDeepScan] WebUI 网络已恢复");
 }
 
 // 网页请求的 WiFi 扫描：短暂关闭 AP 切到 STA 扫描，完成后自动恢复 WebUI AP 与服务。
@@ -8216,26 +8394,11 @@ void performWebScan() {
   Serial.print("[WebScan] 扫描完成，找到 ");
   Serial.println(scan_results.size());
 
-  // 恢复 WebUI AP 模式
-  wifi_off();
-  delay(200);
-  wifi_on(RTW_MODE_AP);
-  delay(300);
-  char channel_str[4];
-  sprintf(channel_str, "%d", WEB_UI_CHANNEL);
-  if (!WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0)) {
-    Serial.println("[WebScan] AP 恢复失败，重试...");
-    delay(300);
-    WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0);
-  }
-  IPAddress apIp;
-  unsigned long t0 = millis();
-  do { apIp = WiFi.localIP(); delay(50); } while (apIp[0] == 0 && millis() - t0 < 2000);
-  startWebUIServices(apIp);
-  startWebUILED();
+  // 恢复 WebUI 网络（STA 重连默认 WiFi / AP 恢复热点）
+  restoreWebUiRadioAfterScan();
 
   g_webScanning = false;
-  Serial.println("[WebScan] Web AP 已恢复");
+  Serial.println("[WebScan] WebUI 网络已恢复");
 }
 
 // 处理Web UI
@@ -8320,7 +8483,11 @@ void handleWebUI() {
     g_activeWebTask = WTASK_NONE;
     g_taskStop = false;
     stopAttackLED();
-    restoreWebUiChannel();
+    if (task == WTASK_BLE) {
+      bleRestoreIpAdvertise();
+    } else {
+      restoreWebUiChannel();
+    }
     Serial.println("[WebTask] 任务已结束");
     return;
   }
@@ -8345,6 +8512,16 @@ void handleWebUI() {
     executeCustomBeaconFromWeb();
   }
   
+  // STA 模式下，抓包/攻击等任务结束后恢复与默认 WiFi 的连接
+  if (g_webUiStaMode && g_staReconnectNeeded &&
+      !g_deauthState.running && !beaconAttackRunning && !hs_sniffer_running && !readyToSniff &&
+      !g_detectWebRunning && !g_monitorWebRunning && g_pendingWebTask == WTASK_NONE &&
+      g_activeWebTask == WTASK_NONE && !g_webScanRequested && !g_deepScanRequested) {
+    g_staReconnectNeeded = false;
+    restoreWebUiStaConnection();
+    return;
+  }
+
   // 显示状态信息
   static unsigned long last_status_update = 0;
   if (currentTime - last_status_update >= 1000) {
@@ -8854,7 +9031,12 @@ void handleWebClient(WiFiClient& client) {
     json += "\"capturePcap\":" + String((unsigned long)globalPcapData.size()) + ",";
     json += "\"captureMode\":" + String(quick_capture_mode) + ",";
     json += "\"captureElapsed\":" + String(g_quickCaptureStartMs ? (unsigned long)((millis() - g_quickCaptureStartMs) / 1000) : 0UL) + ",";
-    json += "\"phishing\":" + String(web_test_active ? "true" : "false");
+    json += "\"phishing\":" + String(web_test_active ? "true" : "false") + ",";
+    json += "\"ip\":\"" + g_webUiIpStr + "\",";
+    json += "\"staMode\":" + String(g_webUiStaMode ? "true" : "false") + ",";
+    String wifiName = g_webUiStaMode ? g_webUiStaSsid : String(WEB_UI_SSID);
+    json += "\"wifiSsid\":\"" + jsonEscape(wifiName) + "\",";
+    json += "\"bleIpAdv\":" + String(g_bleIpAdvActive ? "true" : "false");
     json += "}";
     sendJsonResponse(client, json);
   } else if (path == "/api/networks") {

@@ -1901,4 +1901,42 @@ void bleStartWebTask(int kind) {
   }
 }
 
+// ===== WebUI：通过 BLE 设备名广播本机 IP =====
+// 设备名形如 BW16-192.168.x.x，同一局域网设备扫描 BLE 即可看到 WebUI 访问地址
+void bleStartIpAdvertise(const String& ip) {
+#if WEBUI_BLE_IP_ADV
+  if (ip.length() == 0) return;
+  String name = String("BW16-") + ip;
+  Serial.print("[BLE-IP] 广播设备名: ");
+  Serial.println(name);
+  BLE.init();
+  BLE.setDeviceName(name);
+  if (BLE.configAdvert()) {
+    BLE.configAdvert()->stopAdv();
+  }
+  BLE.configAdvert()->setAdvType(GAP_ADTYPE_ADV_NONCONN_IND);
+  BLE.configAdvert()->setMinInterval(200); // 200ms，降低对 WiFi 共存的影响
+  BLE.configAdvert()->setMaxInterval(300);
+  BLE.beginPeripheral();
+  // 重新设置广播数据（设备名 + Flags），广播总长度不超过 31 字节
+  BLEAdvertData adv;
+  adv.addFlags(GAP_ADTYPE_FLAGS_LIMITED | GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED);
+  adv.addCompleteName(name.c_str());
+  BLE.configAdvert()->stopAdv();
+  BLE.configAdvert()->setAdvData(adv);
+  BLE.configAdvert()->updateAdvertParams();
+  BLE.configAdvert()->startAdv();
+  g_bleIpAdvActive = true;
+#endif
+}
+
+// BLE 攻击任务结束后恢复 IP 设备名广播
+void bleRestoreIpAdvertise() {
+#if WEBUI_BLE_IP_ADV
+  if (g_bleIpAdvActive && g_webUiIpStr.length() > 0) {
+    bleStartIpAdvertise(g_webUiIpStr);
+  }
+#endif
+}
+
 #endif // BLE_FEATURES_H
