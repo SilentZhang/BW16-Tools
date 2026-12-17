@@ -168,6 +168,7 @@ void bleStartWebTask(int kind);
 void handleWebClient(WiFiClient& client);
 void bleStartIpAdvertise(const String& ip);
 void bleRestoreIpAdvertise();
+void bleIpAdvWatchdog();
 void restoreWebUiStaConnection();
 void serviceWebDuringTask();
 void restoreWebUiChannel();
@@ -6533,6 +6534,8 @@ void loop() {
   
   // 更新LED状态
   updateLEDs();
+  // 维护 BLE IP 广播（断连恢复、定期刷新）
+  bleIpAdvWatchdog();
   
   // 处理非阻塞攻击
   if (g_deauthState.running) {
