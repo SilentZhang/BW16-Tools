@@ -4,7 +4,34 @@ param(
 
 $ErrorActionPreference = "Stop"
 $arduinoCli = (Get-Command arduino-cli -ErrorAction Stop).Source
-$buildPath = Join-Path $env:TEMP "BW16-Tools\build"
+$tempRoot = Join-Path $env:TEMP "BW16-Tools"
+$buildPath = Join-Path $tempRoot "build"
+$sketchName = "BW16-Tools"
+$sourceSketch = Join-Path $PSScriptRoot "src\$sketchName"
+$sketchCopy = Join-Path $tempRoot "sketch\$sketchName"
+
+# 1. Copy source to temp dir; repo keeps readable web page headers.
+if (Test-Path $sketchCopy) {
+    Remove-Item -Recurse -Force $sketchCopy
+}
+New-Item -ItemType Directory -Force -Path $sketchCopy | Out-Null
+Copy-Item -Path (Join-Path $sourceSketch "*") -Destination $sketchCopy -Recurse -Force
+
+# 2. Minify web page headers in the temp copy before compiling.
+$minifyScript = Join-Path $PSScriptRoot "tools\minify_webpages.js"
+$webDir = Join-Path $sketchCopy "WebPages"
+if (Test-Path $minifyScript) {
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if ($node) {
+        & $node.Source $minifyScript $webDir
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    } else {
+        Write-Warning "node not found, skip WebPages minify"
+    }
+}
+
 $compileArgs = @(
     "compile"
     "--fqbn"
@@ -13,7 +40,7 @@ $compileArgs = @(
     (Join-Path $PSScriptRoot "libraries")
     "--build-path"
     $buildPath
-    (Join-Path $PSScriptRoot "src\BW16-Tools")
+    $sketchCopy
 )
 
 & $arduinoCli @compileArgs
@@ -21,7 +48,7 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# 将烧录固件复制到仓库的 firmware 目录，方便查找与发布
+# Copy firmware to repo firmware dir.
 $firmwareDir = Join-Path $PSScriptRoot "firmware"
 New-Item -ItemType Directory -Force -Path $firmwareDir | Out-Null
 $firmwareFile = Join-Path $buildPath "km0_km4_image2.bin"
