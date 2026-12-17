@@ -403,6 +403,7 @@ unsigned long g_monitorWebLastHistMs = 0;
 unsigned long g_quickCaptureStartMs = 0;
 // WebUI 联网状态（STA 模式连接默认 WiFi，BLE 设备名广播 IP）
 bool g_webUiStaMode = false;
+bool g_webUiWifiDriverInited = false; // Arduino WiFi 驱动是否已初始化过（决定是否重新 wifi_off）
 bool g_staReconnectNeeded = false;
 bool g_bleIpAdvActive = false;
 String g_webUiIpStr = "192.168.1.1";
@@ -7260,8 +7261,16 @@ static bool connectWebUiSta(unsigned long timeoutMs, IPAddress& outIp) {
   stopWebServer();
   stopDNSServer();
   cleanupClients();
-  wifi_off();
-  delay(500);
+  if (!g_webUiWifiDriverInited) {
+    // 首次连接：WiFi 驱动尚未初始化，按官方示例 wifi_off 后由 WiFi.begin 完成初始化
+    wifi_off();
+    delay(500);
+  } else {
+    // 已初始化过：只断开 STA 再重连，避免 wifi_off 后 WiFiDrv 不再调用 wifi_on 导致 netif 处于 DOWN
+    WiFi.disconnect();
+    delay(200);
+  }
+  g_webUiWifiDriverInited = true;
   const char* pass = CLOCK_WIFI_PASS;
   if (pass != NULL && pass[0] != '\0') {
     WiFi.begin((char*)CLOCK_WIFI_SSID, pass);
@@ -8339,14 +8348,17 @@ void performWebDeepScan() {
   g_deepScanRequested = false;
   g_deepScanning = true;
   g_scanDone = false;
-  Serial.println("[WebDeepScan] 开始深度扫描，暂停 Web AP...");
-  stopDNSServer();
-  stopWebServer();
-  delay(100);
-  wifi_off();
-  delay(200);
-  wifi_on(RTW_MODE_STA);
-  delay(200);
+  Serial.println("[WebDeepScan] 开始深度扫描...");
+  if (!g_webUiStaMode) {
+    // AP 模式：需要关闭 AP 并切换到 STA 接口扫描，完成后恢复 AP
+    stopDNSServer();
+    stopWebServer();
+    delay(100);
+    wifi_off();
+    delay(200);
+    wifi_on(RTW_MODE_STA);
+    delay(200);
+  }
   scan_results.clear();
   SelectedVector.clear();
   selectedFlags.clear();
@@ -8365,16 +8377,19 @@ void performWebScan() {
   g_webScanRequested = false;
   g_webScanning = true;
   g_scanDone = false;
-  Serial.println("[WebScan] 开始扫描，暂停 Web AP...");
+  Serial.println("[WebScan] 开始扫描...");
 
-  stopDNSServer();
-  stopWebServer();
-
-  delay(100); // 给客户端留出发送响应的时间
-  wifi_off();
-  delay(200);
-  wifi_on(RTW_MODE_STA);
-  delay(200);
+  if (!g_webUiStaMode) {
+    // AP 模式：扫描需要暂停 AP 切换信道，完成后恢复 AP
+    stopDNSServer();
+    stopWebServer();
+    delay(100); // 给客户端留出发送响应的时间
+    wifi_off();
+    delay(200);
+    wifi_on(RTW_MODE_STA);
+    delay(200);
+  }
+  // STA 模式：保持当前与路由器的连接和 Web 服务，直接发起扫描，避免断网/重连失败
 
   scan_results.clear();
   SelectedVector.clear();
@@ -8382,23 +8397,47 @@ void performWebScan() {
 
   unsigned long startMs = millis();
   if (wifi_scan_networks(scanResultHandler, NULL) == RTW_SUCCESS) {
-    const unsigned long SCAN_TIMEOUT_MS = 4000;
+    const unsigned long SCAN_TIMEOUT_MS = 8000;
     while (!g_scanDone && (millis() - startMs) < SCAN_TIMEOUT_MS) {
+      if (g_webUiStaMode) serviceWebDuringTask(); // STA 模式可继续响应状态查询
       delay(10);
     }
   } else {
     Serial.println("[WebScan] wifi_scan_networks 启动失败");
     g_scanDone = true;
   }
-  selectedFlags.assign(scan_results.size(), 0);
-  Serial.print("[WebScan] 扫描完成，找到 ");
-  Serial.println(scan_results.size());
+  // STA 模式连接态扫描若无结果，尝试断开 STA 后重新扫描再重连
+  bool restoredByStaFallback = false;
+  if (g_webUiStaMode && scan_results.empty()) {
+    Serial.println("[WebScan] 连接态扫描无结果，断开 STA 后重试...");
+    WiFi.disconnect();
+    delay(300);
+    scan_results.clear();
+    SelectedVector.clear();
+    selectedFlags.clear();
+    g_scanDone = false;
+    startMs = millis();
+    if (wifi_scan_networks(scanResultHandler, NULL) == RTW_SUCCESS) {
+      const unsigned long SCAN_TIMEOUT_MS2 = 8000;
+      while (!g_scanDone && (millis() - startMs) < SCAN_TIMEOUT_MS2) {
+        delay(10);
+      }
+    }
+    selectedFlags.assign(scan_results.size(), 0);
+    Serial.print("[WebScan] 断开后扫描完成，找到 ");
+    Serial.println(scan_results.size());
+    // 重新连接默认 WiFi 并恢复 Web 服务
+    restoreWebUiRadioAfterScan();
+    restoredByStaFallback = true;
+  }
 
-  // 恢复 WebUI 网络（STA 重连默认 WiFi / AP 恢复热点）
-  restoreWebUiRadioAfterScan();
+  if (!g_webUiStaMode && !restoredByStaFallback) {
+    // AP 模式恢复热点
+    restoreWebUiRadioAfterScan();
+  }
 
   g_webScanning = false;
-  Serial.println("[WebScan] WebUI 网络已恢复");
+  Serial.println("[WebScan] 扫描结束");
 }
 
 // 处理Web UI
