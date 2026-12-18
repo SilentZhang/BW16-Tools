@@ -22,6 +22,8 @@
 void LinkJammer();
 #include "wifi_util.h"
 #include "wifi_structures.h"
+// 核心 WiFiDrv 的当前模式标记：0x01=STA, 0x10=AP, 0x11=STA+AP
+extern uint8_t arduino_wifi_mode_check;
 
 #undef max
 #undef min
@@ -7022,6 +7024,9 @@ void resetWiFiModule() {
   wifi_off();
   delay(200);
   wifi_on(RTW_MODE_AP);
+  // 清除之前的 STA 标记，确保后续 WiFi.apbegin 进入纯 AP 模式：
+  // 否则标记残留 0x01 -> 0x11(STA+AP)，AP/DHCP 会绑定到 xnetif[1] 导致客户端拿不到 IP
+  arduino_wifi_mode_check = 0x10;
   delay(200);
 }
 
@@ -7323,9 +7328,12 @@ static bool connectWebUiSta(unsigned long timeoutMs, IPAddress& outIp) {
   const char* pass = CLOCK_WIFI_PASS;
   bool connected = false;
   IPAddress ip(0, 0, 0, 0);
-  for (int attempt = 0; attempt < 2 && !connected; attempt++) {
+  // 连续尝试 3 次连接默认 WiFi，全部失败后由调用方回退到自身 AP 模式
+  for (int attempt = 0; attempt < 3 && !connected; attempt++) {
+    Serial.print("[WebUI] 尝试连接默认 WiFi (");
+    Serial.print(attempt + 1);
+    Serial.println("/3)");
     if (attempt > 0) {
-      Serial.println("[WebUI] 重试连接默认 WiFi...");
       WiFi.disconnect();
       delay(400);
     }
@@ -7408,14 +7416,19 @@ static bool startWebUiApMode() {
   Serial.println("启动WebUI专用AP模式...");
   char channel_str[4];
   sprintf(channel_str, "%d", WEB_UI_CHANNEL);
+  // 明确配置 AP 的 IP/网关/掩码，保证 DHCP 地址池按该网段生成
+  IPAddress apIp(192, 168, 1, 1);
+  IPAddress apMask(255, 255, 255, 0);
+  WiFi.config(apIp, apIp, apIp, apMask);
   if (WiFi.apbegin(WEB_UI_SSID, WEB_UI_PASSWORD, channel_str, 0)) {
     Serial.println("WebUI AP模式启动成功");
     Serial.println("SSID: " + String(WEB_UI_SSID));
     Serial.println("密码: " + String(WEB_UI_PASSWORD));
     Serial.println("信道: " + String(WEB_UI_CHANNEL));
-    IPAddress apIp = WiFi.localIP();
+    apIp = WiFi.localIP();
     Serial.print("IP地址: ");
-    Serial.println(apIp);
+    Serial.print(apIp);
+    Serial.println(" (DHCP 服务器: 192.168.1.2-254)");
     g_webUiStaMode = false;
     g_webUiStaSsid = "";
     g_webUiIpStr = ipToString(apIp);
