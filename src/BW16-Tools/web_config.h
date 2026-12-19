@@ -14,7 +14,7 @@
 
 // 无屏模式：1 = 开机跳过时钟与按键菜单，直接启动 WebUI 控制台
 // 屏幕损坏或需要纯网页控制时设为 1；屏幕恢复后改回 0 即可恢复原有菜单流程
-#define WEBUI_HEADLESS_BOOT 1
+#define WEBUI_HEADLESS_BOOT 0
 
 // WebUI 联网方式：
 // 1 = 开机连接 wifi_config.h 中的默认 WiFi（STA 模式，与时钟校时使用同一组 CLOCK_WIFI_SSID/PASS），

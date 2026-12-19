@@ -55,6 +55,7 @@ class __FlashStringHelper; // forward declaration for Arduino-style flash string
 // Display
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <U8g2_for_Adafruit_GFX.h>
 #include "mini_u8g2.h"
 MiniU8G2 u8g2_for_adafruit_gfx;
 #define SCREEN_WIDTH 128
