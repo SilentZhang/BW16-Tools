@@ -175,6 +175,8 @@ void bleStartWebTask(int kind);
 void homeActionTetris();
 // 表情宠物（实现在 pet.h）
 void homeActionPet();
+// 天气预报（实现在 weather.h）
+void homeActionWeather();
 
 // ===== WebUI 任务调度 =====
 void handleWebClient(WiFiClient& client);
@@ -371,7 +373,8 @@ static const HomeMenuItem g_homeMenuItems[] = {
   {"蓝牙信标[BLE]",          homeActionBleTest},
   {"蓝牙弹窗[BLE]",          homeActionBlePopupTest},
   {"Tetris[Game]",           homeActionTetris},
-  {"Pet[Virtual]",           homeActionPet}
+  {"Pet[Virtual]",           homeActionPet},
+  {"天气预报",               homeActionWeather}
 };
 static const int g_homeMenuCount = (int)(sizeof(g_homeMenuItems) / sizeof(g_homeMenuItems[0]));
 static inline int getHomeMaxItems() { return g_homeMenuCount; }
@@ -440,6 +443,9 @@ float g_amapLat = 0.0f;
 bool g_amapOk = false;
 bool g_amapAutoPending = false;
 unsigned long g_amapLastMs = 0;
+
+// 天气预报模块（依赖上方定位全局变量）
+#include "weather.h"
 
 // 快速抓包相关变量
 bool quick_capture_active = false;
@@ -8218,6 +8224,86 @@ static String amapExtractString(const String& json, const char* field) {
   return out;
 }
 
+// 从文本中提取第一个合法 IPv4 地址
+static bool amapExtractIPv4(const String& text, String& ipOut) {
+  int len = (int)text.length();
+  for (int i = 0; i < len; i++) {
+    if (text[i] < '0' || text[i] > '9') continue;
+    if (i > 0 && text[i - 1] >= '0' && text[i - 1] <= '9') continue;
+    int p = i;
+    bool ok = true;
+    int parts = 0;
+    for (int k = 0; k < 4; k++) {
+      int val = 0;
+      int digits = 0;
+      while (p < len && text[p] >= '0' && text[p] <= '9' && digits < 3) {
+        val = val * 10 + (text[p] - '0');
+        p++;
+        digits++;
+      }
+      if (digits == 0 || val > 255) {
+        ok = false;
+        break;
+      }
+      parts++;
+      if (k < 3) {
+        if (p >= len || text[p] != '.') {
+          ok = false;
+          break;
+        }
+        p++;
+      }
+    }
+    if (ok && parts == 4 && (p >= len || text[p] < '0' || text[p] > '9')) {
+      ipOut = text.substring(i, p);
+      return true;
+    }
+    while (i + 1 < len && text[i + 1] >= '0' && text[i + 1] <= '9') i++;
+  }
+  return false;
+}
+
+// 获取设备出口公网 IP（固定返回 IPv4，供高德 IP 定位接口使用）
+static bool amapFetchPublicIp(String& ipOut, String& errOut) {
+  ipOut = "";
+  errOut = "";
+  const char* hosts[] = {"ip.3322.net", "api.ipify.org"};
+  for (int idx = 0; idx < 2; idx++) {
+    WiFiClient client;
+    client.setRecvTimeout(4000);
+    if (!client.connect(hosts[idx], 80)) {
+      errOut = "ip_connect_failed";
+      continue;
+    }
+    client.print("GET / HTTP/1.0\r\nHost: ");
+    client.print(hosts[idx]);
+    client.print("\r\nUser-Agent: BW16-Tools\r\nConnection: close\r\n\r\n");
+
+    String resp;
+    resp.reserve(256);
+    unsigned long start = millis();
+    while ((millis() - start) < 5000UL) {
+      while (client.available()) {
+        int c = client.read();
+        if (c >= 0 && resp.length() < 512) resp += (char)c;
+      }
+      if (!client.connected() && !client.available()) break;
+      delay(5);
+    }
+    client.stop();
+
+    int headerEnd = resp.indexOf("\r\n\r\n");
+    String body = (headerEnd >= 0) ? resp.substring(headerEnd + 4) : resp;
+    String ip;
+    if (amapExtractIPv4(body, ip)) {
+      ipOut = ip;
+      return true;
+    }
+    errOut = "ip_parse_failed";
+  }
+  return false;
+}
+
 // 通过高德 IP 定位 REST API 获取设备粗略位置（仅 STA 联网状态可用）
 static bool amapFetchLocation(const String& key, String& errOut) {
   errOut = "";
@@ -8235,6 +8321,22 @@ static bool amapFetchLocation(const String& key, String& errOut) {
     errOut = "not_connected";
     return false;
   }
+
+  // 先获取本机出口公网 IP，再显式传给高德 IP 定位接口
+  String publicIp;
+  String ipErr;
+  if (!amapFetchPublicIp(publicIp, ipErr)) {
+    g_amapOk = false;
+    g_amapInfo = ipErr;
+    errOut = ipErr;
+    Serial.print("[Amap] 获取公网IP失败: ");
+    Serial.println(ipErr);
+    return false;
+  }
+  g_amapIp = publicIp;
+  Serial.print("[Amap] 公网IP: ");
+  Serial.println(publicIp);
+
   WiFiClient client;
   client.setRecvTimeout(4000);
   if (!client.connect("restapi.amap.com", 80)) {
@@ -8244,10 +8346,11 @@ static bool amapFetchLocation(const String& key, String& errOut) {
     return false;
   }
 
-  String path = String("/v3/ip?key=") + key + "&output=JSON";
+  String path = String("/v3/ip?key=") + key + "&ip=" + publicIp + "&output=JSON";
+  // 使用 HTTP/1.0 避免服务端返回 Transfer-Encoding: chunked，便于直接解析 JSON
   client.print("GET ");
   client.print(path);
-  client.println(" HTTP/1.1");
+  client.println(" HTTP/1.0");
   client.println("Host: restapi.amap.com");
   client.println("User-Agent: BW16-Tools");
   client.println("Connection: close");
@@ -8291,8 +8394,11 @@ static bool amapFetchLocation(const String& key, String& errOut) {
   g_amapCity = amapExtractString(body, "city");
   g_amapAdcode = amapExtractString(body, "adcode");
   g_amapRectangle = amapExtractString(body, "rectangle");
-  g_amapIp = amapExtractString(body, "ip");
+  // 该接口响应通常不含 ip 字段，保留前面获取到的公网 IP
+  String respIp = amapExtractString(body, "ip");
+  if (respIp.length() > 0) g_amapIp = respIp;
 
+  // rectangle 格式：左下角经度,纬度;右上角经度,纬度，取矩形中心点作为经纬度
   float lng1 = 0, lat1 = 0, lng2 = 0, lat2 = 0;
   if (sscanf(g_amapRectangle.c_str(), "%f,%f;%f,%f", &lng1, &lat1, &lng2, &lat2) == 4) {
     g_amapLng = (lng1 + lng2) / 2.0f;
