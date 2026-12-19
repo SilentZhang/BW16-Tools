@@ -220,19 +220,24 @@ static void petDrawHud(const PetState& p, unsigned long now) {
 #define PET_PRESENCE_DELTA_DB    5.0f   // 相邻两次采样突变达到该值立即确认
 #define PET_PRESENCE_HOLD_MS     3500UL // 无动作持续多久判定人离开
 #define PET_PRESENCE_REACT_MS    4000UL // 持续有人时的表情切换间隔
+#define PET_PRESENCE_COMBO_MS    1150UL // 靠近连招每一步间隔
+#define PET_PRESENCE_LEAVE_MS    1400UL // 离开回应表情保持时间
 
 struct PetPresenceReaction {
   eEmotions emotion;
   const char* message;
 };
 
-// 首次靠近使用 Surprised，持续靠近期间循环以下表情
-static const PetPresenceReaction PET_PRESENCE_REACTIONS[] = {
+// 停留期间轮换的丰富表情
+static const PetPresenceReaction PET_PRESENCE_STAY_REACTIONS[] = {
   {Suspicious, "Watching you..."},
-  {Focused,    "Hmm...?"},
+  {Focused,    "Can I help you?"},
   {Happy,      "Nice to see you!"},
   {Awe,        "So close!"},
   {Glee,       "Hehe!"},
+  {Squint,     "I see you..."},
+  {Skeptic,    "Are you real?"},
+  {Surprised,  "Still there?"},
 };
 
 struct PetPresenceState {
@@ -254,7 +259,12 @@ struct PetPresenceState {
   int calibCount = 0;
   int hitCount = 0;
   int state = 0;             // 0=空闲 1=有人靠近/活动
-  int reactStep = 0;
+  int stayIndex = 0;         // 停留表情轮换下标
+  bool sleepReacted = false; // 睡眠时本次靠近是否已提醒过
+  PetPresenceReaction combo[4];
+  int comboLen = 0;
+  int comboStep = 0;
+  bool comboActive = false;
 };
 
 static PetPresenceState s_presence;
@@ -284,6 +294,76 @@ static bool petPresenceBegin() {
     Serial.println("[Pet] WiFi 未连接，仅使用普通宠物模式");
   }
   return ok;
+}
+
+// 感应专用的表情触发：可自定义保持时间，用于连招短间隔切换
+static void petPresenceReact(eEmotions emotion, const char* msg, unsigned long now, unsigned long holdMs) {
+  if (g_face) {
+    g_face->Behavior.GoToEmotion(emotion);
+  }
+  s_pet.lastEmotion = (int)emotion;
+  s_pet.reactionUntil = now + holdMs;
+  petSetMessage(msg, now, holdMs > 1500UL ? holdMs : 1500UL);
+}
+
+static void petPresenceAddCombo(int idx, eEmotions emotion, const char* message) {
+  if (idx < 0 || idx >= 4) return;
+  s_presence.combo[idx].emotion = emotion;
+  s_presence.combo[idx].message = message;
+}
+
+// 根据靠近程度和宠物当前状态生成靠近连招
+static void petPresenceBuildCombo(int level) {
+  int n = 0;
+  bool hungry = (s_pet.food <= 40 || s_pet.mood <= 40);
+  bool tired = (s_pet.energy <= 35);
+  bool dirty = (s_pet.clean <= 20);
+  const char* surpriseMsg = (level >= 3) ? "Whoa!" : "Who's there?";
+
+  if (level == 1) {
+    petPresenceAddCombo(n++, Squint, "Peeking...");
+    if (hungry) {
+      petPresenceAddCombo(n++, Glee, "Is that food?!");
+      petPresenceAddCombo(n++, Happy, "Please feed me!");
+    } else if (tired) {
+      petPresenceAddCombo(n++, Unimpressed, "Too tired...");
+      petPresenceAddCombo(n++, Worried, "So sleepy...");
+    } else if (dirty) {
+      petPresenceAddCombo(n++, Annoyed, "Need a bath!");
+    } else {
+      petPresenceAddCombo(n++, Focused, "Someone there?");
+      petPresenceAddCombo(n++, Skeptic, "Hmm...?");
+    }
+  } else {
+    petPresenceAddCombo(n++, Surprised, surpriseMsg);
+    if (hungry) {
+      petPresenceAddCombo(n++, Glee, "Is that food?!");
+      petPresenceAddCombo(n++, Happy, "Please feed me!");
+    } else if (tired) {
+      petPresenceAddCombo(n++, Unimpressed, "Too tired...");
+      petPresenceAddCombo(n++, Worried, "So sleepy...");
+    } else if (dirty) {
+      petPresenceAddCombo(n++, Annoyed, "Need a bath!");
+    } else if (level >= 3) {
+      petPresenceAddCombo(n++, Scared, "Too close!");
+      petPresenceAddCombo(n++, Suspicious, "Watching you...");
+    } else {
+      petPresenceAddCombo(n++, Awe, "Oh, hello!");
+      petPresenceAddCombo(n++, Happy, "Nice to see you!");
+    }
+  }
+  s_presence.comboLen = n;
+  s_presence.comboStep = 0;
+  s_presence.comboActive = (n > 0);
+}
+
+// 用户按键互动时中断当前连招，让反应节奏重新开始
+static void petPresenceOnUserAction(unsigned long now) {
+  if (!s_presence.active) return;
+  s_presence.comboActive = false;
+  s_presence.comboStep = s_presence.comboLen;
+  s_presence.lastReactMs = now;
+  if (s_pet.sleeping) s_presence.sleepReacted = true;
 }
 
 static void petPresenceUpdate(unsigned long now) {
@@ -358,10 +438,17 @@ static void petPresenceUpdate(unsigned long now) {
   if (confirmed) {
     s_presence.lastMotionMs = now;
     if (s_presence.state == 0) {
+      int level = 1;
+      if (deltaHit || absDev >= PET_PRESENCE_STRONG_DB) level = 3;
+      else if (absDev >= 3.0f || s_presence.jitter >= jitterLimit + 0.8f) level = 2;
       s_presence.state = 1;
-      s_presence.reactStep = 0;
       s_presence.lastReactMs = 0;
-      Serial.print("[Pet] 检测到有人靠近 RSSI=");
+      s_presence.stayIndex = 0;
+      s_presence.sleepReacted = false;
+      petPresenceBuildCombo(level);
+      Serial.print("[Pet] 检测到有人靠近 L");
+      Serial.print(level);
+      Serial.print(" RSSI=");
       Serial.print(rssi, 1);
       Serial.print(" base=");
       Serial.print(s_presence.base, 1);
@@ -373,12 +460,16 @@ static void petPresenceUpdate(unsigned long now) {
   if (s_presence.state == 1) {
     if (!confirmed && (now - s_presence.lastMotionMs) >= PET_PRESENCE_HOLD_MS) {
       s_presence.state = 0;
-      s_presence.reactStep = 0;
+      s_presence.comboLen = 0;
+      s_presence.comboStep = 0;
+      s_presence.comboActive = false;
+      s_presence.stayIndex = 0;
+      s_presence.sleepReacted = false;
       s_presence.lastReactMs = 0;
       s_presence.hitCount = 0;
       Serial.println("[Pet] 人已离开");
       if (!s_pet.sleeping && (long)(now - s_pet.reactionUntil) >= 0) {
-        petSetMessage("Bye bye!", now, 1600UL);
+        petPresenceReact(Worried, "Don't go!", now, PET_PRESENCE_LEAVE_MS);
       }
     }
   } else {
@@ -386,18 +477,33 @@ static void petPresenceUpdate(unsigned long now) {
     s_presence.base += 0.003f * (rssi - s_presence.base);
   }
 
-  // 有人靠近期间切换丰富表情；用户按键触发的反应优先
-  if (s_presence.state == 1 && !s_pet.sleeping && (long)(now - s_pet.reactionUntil) >= 0 &&
-      (s_presence.lastReactMs == 0 || (now - s_presence.lastReactMs) >= PET_PRESENCE_REACT_MS)) {
-    if (s_presence.reactStep == 0) {
-      petReact(Surprised, "Who's there?", now);
-    } else {
-      int count = (int)(sizeof(PET_PRESENCE_REACTIONS) / sizeof(PET_PRESENCE_REACTIONS[0]));
-      int idx = (s_presence.reactStep - 1) % count;
-      petReact(PET_PRESENCE_REACTIONS[idx].emotion, PET_PRESENCE_REACTIONS[idx].message, now);
+  // 睡眠时：有人靠近只轻微被吵到一次，不打断睡觉
+  if (s_presence.state == 1 && s_pet.sleeping) {
+    if (!s_presence.sleepReacted && (long)(now - s_pet.reactionUntil) >= 0) {
+      petPresenceReact(Annoyed, "Mmm...?", now, 1200UL);
+      s_presence.sleepReacted = true;
+      s_presence.lastReactMs = now;
     }
-    s_presence.reactStep++;
-    s_presence.lastReactMs = now;
+  } else if (s_presence.state == 1 && (long)(now - s_pet.reactionUntil) >= 0) {
+    // 清醒时：先播放分级连招，之后进入停留表情轮换；用户按键反应优先
+    if (s_presence.comboActive && s_presence.comboStep < s_presence.comboLen) {
+      if (s_presence.comboStep == 0 || (now - s_presence.lastReactMs) >= PET_PRESENCE_COMBO_MS) {
+        const PetPresenceReaction& r = s_presence.combo[s_presence.comboStep];
+        petPresenceReact(r.emotion, r.message, now, PET_PRESENCE_COMBO_MS);
+        s_presence.comboStep++;
+        s_presence.lastReactMs = now;
+        if (s_presence.comboStep >= s_presence.comboLen) {
+          s_presence.comboActive = false;
+        }
+      }
+    } else if (s_presence.lastReactMs == 0 || (now - s_presence.lastReactMs) >= PET_PRESENCE_REACT_MS) {
+      int count = (int)(sizeof(PET_PRESENCE_STAY_REACTIONS) / sizeof(PET_PRESENCE_STAY_REACTIONS[0]));
+      int idx = s_presence.stayIndex % count;
+      const PetPresenceReaction& r = PET_PRESENCE_STAY_REACTIONS[idx];
+      petPresenceReact(r.emotion, r.message, now, 1700UL);
+      s_presence.stayIndex++;
+      s_presence.lastReactMs = now;
+    }
   }
 
   // 每秒输出一次调试信息，便于按实际环境调整阈值
@@ -481,9 +587,10 @@ void homeActionPet() {
     bool okDown = (digitalRead(BTN_OK) == LOW);
     bool backDown = (digitalRead(BTN_BACK) == LOW);
 
-    if (upDown && !prevUp) petActionFeed(now);
-    if (downDown && !prevDown) petActionPlay(now);
-    if (okDown && !prevOk) petActionSleep(now);
+    bool userActed = false;
+    if (upDown && !prevUp) { petActionFeed(now); userActed = true; }
+    if (downDown && !prevDown) { petActionPlay(now); userActed = true; }
+    if (okDown && !prevOk) { petActionSleep(now); userActed = true; }
 
     if (backDown) {
       if (!prevBack) backDownAt = now;
@@ -494,12 +601,15 @@ void homeActionPet() {
     } else if (prevBack) {
       // 短按 BACK 松开时执行清洁
       petActionClean(now);
+      userActed = true;
     }
 
     prevUp = upDown;
     prevDown = downDown;
     prevOk = okDown;
     prevBack = backDown;
+
+    if (userActed) petPresenceOnUserAction(now);
 
     // WiFi RSSI 人体靠近感应（内部按 150ms 节流）
     petPresenceUpdate(now);
