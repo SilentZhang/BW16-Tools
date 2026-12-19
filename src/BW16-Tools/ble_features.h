@@ -1904,56 +1904,123 @@ void bleStartWebTask(int kind) {
 // ===== WebUI：通过 BLE 设备名广播本机 IP =====
 // 设备名形如 BW16-192.168.x.x，同一局域网设备扫描 BLE 即可看到 WebUI 访问地址
 #if WEBUI_BLE_IP_ADV
-// 写入广播数据并（重新）启动广播
-static void bleWriteIpAdv(const String& ip, bool restart) {
-  if (ip.length() == 0) return;
-  String name = String("BW16-") + ip;
-  // 使用可连接广播 ADV_IND，手机系统蓝牙/常见 BLE 扫描工具更易发现；
-  // 名称同时放入广播包与扫描响应包，保证主动/被动扫描都能看到。
-  BLEAdvertData adv;
-  adv.addFlags(GAP_ADTYPE_FLAGS_GENERAL | GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED);
-  adv.addCompleteName(name.c_str());
-  BLEAdvertData rsp;
-  rsp.addCompleteName(name.c_str());
-  if (restart) {
-    BLE.configAdvert()->stopAdv();
+static bool s_bleIpAdvInited = false;
+static bool s_bleIpAdvReconfig = true;
+static String s_bleIpAdvCurrentIp = "";
+
+// 根据 GAP 状态安全配置并启动广播，避免在广播尚未停止时调用 le_adv_start 返回 INVALID_STATE
+static void bleIpAdvTick() {
+  if (!s_bleIpAdvInited || !g_bleIpAdvActive) return;
+  if (s_bleIpAdvCurrentIp.length() == 0) return;
+  if (g_activeWebTask == WTASK_BLE || g_pendingWebTask == WTASK_BLE) return;
+
+  T_GAP_DEV_STATE st;
+  memset(&st, 0, sizeof(st));
+  if (le_get_gap_param(GAP_PARAM_DEV_STATE, &st) != GAP_CAUSE_SUCCESS) return;
+  if (st.gap_init_state != GAP_INIT_STATE_STACK_READY) return;
+
+  // 广播使用白名单连接策略（空白名单）忽略连接请求；这里兜底处理意外连接
+  if (BLE.connected(0)) {
+    le_disconnect(0);
+    return;
   }
-  BLE.configAdvert()->setAdvData(adv);
-  BLE.configAdvert()->setScanRspData(rsp);
-  BLE.configAdvert()->updateAdvertParams();
+
+  if (st.gap_adv_state == GAP_ADV_STATE_START || st.gap_adv_state == GAP_ADV_STATE_STOP) {
+    return; // 等待 GAP 状态迁移完成
+  }
+  if (st.gap_adv_state == GAP_ADV_STATE_ADVERTISING) {
+    if (!s_bleIpAdvReconfig) return; // 已在稳定广播
+    le_adv_stop(); // 需要重新写入参数/数据时先停止，待 IDLE 后启动
+    return;
+  }
+
+  // GAP_ADV_STATE_IDLE：写入完整广播参数并启动
+  String name = String("BW16-") + s_bleIpAdvCurrentIp;
+  uint8_t advData[31];
+  uint8_t rspData[31];
+  int nlen = name.length();
+  if (nlen > 26) nlen = 26; // 留出 Flags 与长度/类型字段，确保不超过 31 字节
+  int p = 0;
+  advData[p++] = 2;
+  advData[p++] = GAP_ADTYPE_FLAGS;
+  advData[p++] = GAP_ADTYPE_FLAGS_GENERAL | GAP_ADTYPE_FLAGS_BREDR_NOT_SUPPORTED;
+  advData[p++] = (uint8_t)(nlen + 1);
+  advData[p++] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;
+  memcpy(advData + p, name.c_str(), nlen);
+  p += nlen;
+  int advLen = p;
+  int q = 0;
+  rspData[q++] = (uint8_t)(nlen + 1);
+  rspData[q++] = GAP_ADTYPE_LOCAL_NAME_COMPLETE;
+  memcpy(rspData + q, name.c_str(), nlen);
+  q += nlen;
+  int rspLen = q;
+
+  uint8_t evtType = GAP_ADTYPE_ADV_IND;
+  uint8_t dirType = GAP_REMOTE_ADDR_LE_PUBLIC;
+  uint8_t dirAddr[6] = {0};
+  uint8_t chMap = GAP_ADVCHAN_ALL;
+  // 对任意设备响应扫描请求，但只接受白名单内的连接请求（白名单为空 => 忽略连接）
+  uint8_t filterPolicy = GAP_ADV_FILTER_WHITE_LIST_CONN;
+  uint16_t intMin = 160; // 100ms (0.625ms/step)
+  uint16_t intMax = 240; // 150ms
+
+  le_adv_set_param(GAP_PARAM_ADV_EVENT_TYPE, sizeof(evtType), &evtType);
+  le_adv_set_param(GAP_PARAM_ADV_DIRECT_ADDR_TYPE, sizeof(dirType), &dirType);
+  le_adv_set_param(GAP_PARAM_ADV_DIRECT_ADDR, sizeof(dirAddr), dirAddr);
+  le_adv_set_param(GAP_PARAM_ADV_CHANNEL_MAP, sizeof(chMap), &chMap);
+  le_adv_set_param(GAP_PARAM_ADV_FILTER_POLICY, sizeof(filterPolicy), &filterPolicy);
+  le_adv_set_param(GAP_PARAM_ADV_INTERVAL_MIN, sizeof(intMin), &intMin);
+  le_adv_set_param(GAP_PARAM_ADV_INTERVAL_MAX, sizeof(intMax), &intMax);
+  le_adv_set_param(GAP_PARAM_ADV_DATA, (uint8_t)advLen, advData);
+  le_adv_set_param(GAP_PARAM_SCAN_RSP_DATA, (uint8_t)rspLen, rspData);
+
   T_GAP_CAUSE cause = le_adv_start();
-  Serial.print("[BLE-IP] 广播设备名: ");
-  Serial.print(name);
-  Serial.print(" (le_adv_start=");
-  Serial.print((int)cause);
-  Serial.println(")");
+  static int failCount = 0;
+  if (cause == GAP_CAUSE_SUCCESS) {
+    s_bleIpAdvReconfig = false;
+    failCount = 0;
+    Serial.print("[BLE-IP] 广播已启动: ");
+    Serial.println(name);
+  } else {
+    if (failCount < 5) {
+      failCount++;
+      Serial.print("[BLE-IP] 启动广播失败 cause=");
+      Serial.println((int)cause);
+    }
+    // 保持 reconfig=true，由看门狗稍后重试
+  }
 }
 #endif
 
 void bleStartIpAdvertise(const String& ip) {
 #if WEBUI_BLE_IP_ADV
   if (ip.length() == 0) return;
-  static bool s_bleIpAdvInited = false;
-  String name = String("BW16-") + ip;
-  Serial.print("[BLE-IP] 准备广播 IP: ");
-  Serial.println(name);
-  Serial.print("[BLE-IP] free heap: ");
-  Serial.println((int)os_get_free_heap_size_arduino());
   if (!s_bleIpAdvInited) {
-    s_bleIpAdvInited = true;
+    Serial.print("[BLE-IP] 准备广播 IP: ");
+    Serial.println(ip);
+    Serial.print("[BLE-IP] free heap: ");
+    Serial.println((int)os_get_free_heap_size_arduino());
     BLE.init();
-    BLE.setDeviceName(name);
+    BLE.setDeviceName(String("BW16-") + ip);
     BLE.setDeviceAppearance(GAP_GATT_APPEARANCE_GENERIC_TAG);
     BLE.configAdvert()->setAdvType(GAP_ADTYPE_ADV_IND);
     BLE.configAdvert()->setMinInterval(100);
     BLE.configAdvert()->setMaxInterval(150);
     BLE.beginPeripheral();
     delay(50);
+    s_bleIpAdvInited = true;
+    s_bleIpAdvCurrentIp = ip;
+    s_bleIpAdvReconfig = true;
+  } else if (ip != s_bleIpAdvCurrentIp) {
+    s_bleIpAdvCurrentIp = ip;
+    s_bleIpAdvReconfig = true;
+    BLE.setDeviceName(String("BW16-") + ip);
   } else {
-    BLE.setDeviceName(name);
+    // IP 未变化：若广播仍在进行则保持不动；若已停止由 tick 自动重启
   }
-  bleWriteIpAdv(ip, true);
   g_bleIpAdvActive = true;
+  bleIpAdvTick();
 #endif
 }
 
@@ -1961,33 +2028,23 @@ void bleStartIpAdvertise(const String& ip) {
 void bleRestoreIpAdvertise() {
 #if WEBUI_BLE_IP_ADV
   if (g_bleIpAdvActive && g_webUiIpStr.length() > 0) {
-    bleStartIpAdvertise(g_webUiIpStr);
+    s_bleIpAdvCurrentIp = g_webUiIpStr;
+    s_bleIpAdvReconfig = true;
+    bleIpAdvTick();
   }
 #endif
 }
 
-// 由主循环周期调用：有人连接时断开并恢复广播；定期刷新广播防止意外停止
+// 由主循环周期调用：检测广播状态，停止/失败时自动恢复
 void bleIpAdvWatchdog() {
 #if WEBUI_BLE_IP_ADV
-  if (!g_bleIpAdvActive || g_webUiIpStr.length() == 0) return;
+  if (!s_bleIpAdvInited || !g_bleIpAdvActive) return;
   if (g_activeWebTask == WTASK_BLE || g_pendingWebTask == WTASK_BLE) return;
   static unsigned long lastCheck = 0;
-  static bool wasConnected = false;
   unsigned long now = millis();
-  if (now - lastCheck < 1000) return;
+  if (now - lastCheck < 500) return;
   lastCheck = now;
-  bool conn = BLE.connected(0);
-  if (conn) {
-    // 有人点了连接：断开，避免连接态导致广播停止
-    le_disconnect(0);
-    wasConnected = true;
-    return;
-  }
-  if (wasConnected) {
-    // 断开后重新开始广播
-    wasConnected = false;
-    bleWriteIpAdv(g_webUiIpStr, true);
-  }
+  bleIpAdvTick();
 #endif
 }
 
