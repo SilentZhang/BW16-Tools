@@ -124,6 +124,9 @@ static bool g_skipNextSelectAnim = false;
 #define LED_B AMB_D11  // Blue LED
 #endif
 
+// 本地小游戏：俄罗斯方块（实体按键控制）
+#include "tetris.h"
+
 // ===== Web Test Forward Declarations =====
 bool startWebTest();
 void stopWebTest();
@@ -166,6 +169,8 @@ void homeActionQuickCapture();
 void homeActionBleTest();
 void homeActionBlePopupTest();
 void bleStartWebTask(int kind);
+// 俄罗斯方块（实现在 tetris.h）
+void homeActionTetris();
 
 // ===== WebUI 任务调度 =====
 void handleWebClient(WiFiClient& client);
@@ -359,7 +364,8 @@ static const HomeMenuItem g_homeMenuItems[] = {
   {"快速抓包[Capture]",      homeActionQuickCapture},
   {"启动[Web UI]",           homeActionWebUI},
   {"蓝牙信标[BLE]",          homeActionBleTest},
-  {"蓝牙弹窗[BLE]",          homeActionBlePopupTest}
+  {"蓝牙弹窗[BLE]",          homeActionBlePopupTest},
+  {"Tetris[Game]",           homeActionTetris}
 };
 static const int g_homeMenuCount = (int)(sizeof(g_homeMenuItems) / sizeof(g_homeMenuItems[0]));
 static inline int getHomeMaxItems() { return g_homeMenuCount; }
