@@ -191,6 +191,7 @@ void startMonitorWeb();
 void processMonitorWeb();
 void stopMonitorWeb();
 bool isAnyTaskRunning();
+void amapAutoLocateService();
 
 // 时钟/农历界面（实现在 clock_feature.h）
 void runClockScreen();
@@ -425,6 +426,20 @@ bool g_staReconnectNeeded = false;
 bool g_bleIpAdvActive = false;
 String g_webUiIpStr = "192.168.1.1";
 String g_webUiStaSsid = "";
+
+// ===== 高德 IP 粗定位 =====
+String g_amapKeyRuntime = "";       // WebUI 中临时输入的高德 Key（RAM 保存）
+String g_amapProvince = "";
+String g_amapCity = "";
+String g_amapAdcode = "";
+String g_amapRectangle = "";
+String g_amapIp = "";
+String g_amapInfo = "";
+float g_amapLng = 0.0f;
+float g_amapLat = 0.0f;
+bool g_amapOk = false;
+bool g_amapAutoPending = false;
+unsigned long g_amapLastMs = 0;
 
 // 快速抓包相关变量
 bool quick_capture_active = false;
@@ -6559,6 +6574,8 @@ void loop() {
   updateLEDs();
   // 维护 BLE IP 广播（断连恢复、定期刷新）
   bleIpAdvWatchdog();
+  // STA 联网后自动执行一次高德 IP 定位（若已配置 Key）
+  amapAutoLocateService();
   
   // 处理非阻塞攻击
   if (g_deauthState.running) {
@@ -7552,6 +7569,7 @@ void startWebUI() {
       g_webUILocked = true;
       startWebUILED();
       bleStartIpAdvertise(g_webUiIpStr);
+      if (g_amapLastMs == 0 || !g_amapOk) g_amapAutoPending = true;
       Serial.print("[WebUI] STA 模式启动成功，访问 http://");
       Serial.println(g_webUiIpStr);
       delay(g_displayReady ? 1000 : 300);
@@ -7586,6 +7604,7 @@ void restoreWebUiStaConnection() {
       Serial.println(g_webUiIpStr);
     }
     bleStartIpAdvertise(g_webUiIpStr);
+    if (g_amapLastMs == 0 || !g_amapOk) g_amapAutoPending = true;
   } else {
     Serial.println("[WebUI] STA 重连失败，切换为 AP 模式");
     startWebUiApMode();
@@ -8166,6 +8185,145 @@ bool isAnyTaskRunning() {
          web_test_active || g_webScanning || g_webScanRequested || g_deepScanRequested ||
          g_deepScanning || g_pendingWebTask != WTASK_NONE || g_activeWebTask != WTASK_NONE ||
          g_detectWebRunning || g_monitorWebRunning || quick_capture_active;
+}
+
+// ===== 高德 IP 定位实现 =====
+static String amapGetKey() {
+  if (g_amapKeyRuntime.length() > 0) return g_amapKeyRuntime;
+  return String(WEBUI_AMAP_KEY);
+}
+
+// 从高德返回的 JSON 中提取字符串字段，找不到返回空串
+static String amapExtractString(const String& json, const char* field) {
+  String key = String("\"") + field + "\"";
+  int pos = json.indexOf(key);
+  if (pos < 0) return "";
+  int colon = json.indexOf(':', pos + key.length());
+  if (colon < 0) return "";
+  int i = colon + 1;
+  int len = (int)json.length();
+  while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+  if (i >= len || json[i] != '"') return "";
+  i++;
+  String out;
+  while (i < len) {
+    char c = json[i++];
+    if (c == '\\' && i < len) {
+      out += json[i++];
+      continue;
+    }
+    if (c == '"') break;
+    out += c;
+  }
+  return out;
+}
+
+// 通过高德 IP 定位 REST API 获取设备粗略位置（仅 STA 联网状态可用）
+static bool amapFetchLocation(const String& key, String& errOut) {
+  errOut = "";
+  g_amapProvince = "";
+  g_amapCity = "";
+  g_amapAdcode = "";
+  g_amapRectangle = "";
+  g_amapIp = "";
+  g_amapLng = 0.0f;
+  g_amapLat = 0.0f;
+
+  if (WiFi.status() != WL_CONNECTED) {
+    g_amapOk = false;
+    g_amapInfo = "not_connected";
+    errOut = "not_connected";
+    return false;
+  }
+  WiFiClient client;
+  client.setRecvTimeout(4000);
+  if (!client.connect("restapi.amap.com", 80)) {
+    g_amapOk = false;
+    g_amapInfo = "connect_failed";
+    errOut = "connect_failed";
+    return false;
+  }
+
+  String path = String("/v3/ip?key=") + key + "&output=JSON";
+  client.print("GET ");
+  client.print(path);
+  client.println(" HTTP/1.1");
+  client.println("Host: restapi.amap.com");
+  client.println("User-Agent: BW16-Tools");
+  client.println("Connection: close");
+  client.println();
+
+  String resp;
+  resp.reserve(512);
+  unsigned long start = millis();
+  while ((millis() - start) < 5000UL) {
+    while (client.available()) {
+      int c = client.read();
+      if (c >= 0 && resp.length() < 1536) resp += (char)c;
+    }
+    if (!client.connected() && !client.available()) break;
+    delay(5);
+  }
+  client.stop();
+
+  int headerEnd = resp.indexOf("\r\n\r\n");
+  if (headerEnd < 0) {
+    g_amapOk = false;
+    g_amapInfo = "bad_response";
+    errOut = "bad_response";
+    return false;
+  }
+  String body = resp.substring(headerEnd + 4);
+
+  String status = amapExtractString(body, "status");
+  String info = amapExtractString(body, "info");
+  g_amapInfo = info;
+  g_amapLastMs = millis();
+  if (status != "1") {
+    g_amapOk = false;
+    errOut = info.length() > 0 ? info : String("api_error");
+    Serial.print("[Amap] 定位失败: ");
+    Serial.println(errOut);
+    return false;
+  }
+
+  g_amapProvince = amapExtractString(body, "province");
+  g_amapCity = amapExtractString(body, "city");
+  g_amapAdcode = amapExtractString(body, "adcode");
+  g_amapRectangle = amapExtractString(body, "rectangle");
+  g_amapIp = amapExtractString(body, "ip");
+
+  float lng1 = 0, lat1 = 0, lng2 = 0, lat2 = 0;
+  if (sscanf(g_amapRectangle.c_str(), "%f,%f;%f,%f", &lng1, &lat1, &lng2, &lat2) == 4) {
+    g_amapLng = (lng1 + lng2) / 2.0f;
+    g_amapLat = (lat1 + lat2) / 2.0f;
+  }
+
+  g_amapOk = true;
+  Serial.print("[Amap] IP定位成功: ");
+  Serial.print(g_amapProvince);
+  Serial.print(" ");
+  Serial.print(g_amapCity);
+  Serial.print(" adcode=");
+  Serial.print(g_amapAdcode);
+  Serial.print(" 中心=");
+  Serial.print(g_amapLng, 5);
+  Serial.print(",");
+  Serial.println(g_amapLat, 5);
+  return true;
+}
+
+// 主循环服务：STA 连上且配置了 Key 时自动定位一次
+void amapAutoLocateService() {
+  if (!g_amapAutoPending) return;
+  if (!web_ui_active || !g_webUiStaMode) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (isAnyTaskRunning()) return;
+  g_amapAutoPending = false;
+  String key = amapGetKey();
+  if (key.length() == 0) return;
+  String err;
+  amapFetchLocation(key, err);
 }
 
 // 从提交的 x-www-form-urlencoded 请求体读取 key=value 参数
@@ -9149,6 +9307,36 @@ void handleWebClient(WiFiClient& client) {
       g_scanDone = false;
       sendJsonResponse(client, "{\"ok\":true}");
     }
+  } else if (method == "POST" && path == "/api/locate") {
+    // 高德 IP 粗定位：可携带 key=... 临时设置高德 Web 服务 Key
+    String key = getFormParam(request, "key");
+    key.trim();
+    if (key.length() > 0) g_amapKeyRuntime = key;
+    String useKey = amapGetKey();
+    if (useKey.length() == 0) {
+      sendJsonResponse(client, "{\"ok\":false,\"error\":\"no_key\"}", 400);
+    } else if (!g_webUiStaMode || WiFi.status() != WL_CONNECTED) {
+      sendJsonResponse(client, "{\"ok\":false,\"error\":\"not_sta\"}", 400);
+    } else if (isAnyTaskRunning()) {
+      sendJsonResponse(client, "{\"ok\":false,\"error\":\"busy\"}", 400);
+    } else {
+      String err;
+      bool ok = amapFetchLocation(useKey, err);
+      String resp = "{";
+      resp += "\"ok\":" + String(ok ? "true" : "false") + ",";
+      resp += "\"error\":\"" + jsonEscape(err) + "\",";
+      resp += "\"info\":\"" + jsonEscape(g_amapInfo) + "\",";
+      resp += "\"province\":\"" + jsonEscape(g_amapProvince) + "\",";
+      resp += "\"city\":\"" + jsonEscape(g_amapCity) + "\",";
+      resp += "\"adcode\":\"" + jsonEscape(g_amapAdcode) + "\",";
+      resp += "\"rectangle\":\"" + jsonEscape(g_amapRectangle) + "\",";
+      resp += "\"ip\":\"" + jsonEscape(g_amapIp) + "\",";
+      resp += "\"lng\":" + String(g_amapLng, 5) + ",";
+      resp += "\"lat\":" + String(g_amapLat, 5) + ",";
+      resp += "\"time\":" + String(g_amapLastMs / 1000UL);
+      resp += "}";
+      sendJsonResponse(client, resp);
+    }
   } else if (path == "/api/status") {
     // 控制台统一状态
     String json = "{";
@@ -9226,7 +9414,18 @@ void handleWebClient(WiFiClient& client) {
     json += "\"staMode\":" + String(g_webUiStaMode ? "true" : "false") + ",";
     String wifiName = g_webUiStaMode ? g_webUiStaSsid : String(WEB_UI_SSID);
     json += "\"wifiSsid\":\"" + jsonEscape(wifiName) + "\",";
-    json += "\"bleIpAdv\":" + String(g_bleIpAdvActive ? "true" : "false");
+    json += "\"bleIpAdv\":" + String(g_bleIpAdvActive ? "true" : "false") + ",";
+    json += "\"amapConfigured\":" + String(amapGetKey().length() > 0 ? "true" : "false") + ",";
+    json += "\"locOk\":" + String(g_amapOk ? "true" : "false") + ",";
+    json += "\"locProvince\":\"" + jsonEscape(g_amapProvince) + "\",";
+    json += "\"locCity\":\"" + jsonEscape(g_amapCity) + "\",";
+    json += "\"locAdcode\":\"" + jsonEscape(g_amapAdcode) + "\",";
+    json += "\"locRectangle\":\"" + jsonEscape(g_amapRectangle) + "\",";
+    json += "\"locIp\":\"" + jsonEscape(g_amapIp) + "\",";
+    json += "\"locInfo\":\"" + jsonEscape(g_amapInfo) + "\",";
+    json += "\"locLng\":" + String(g_amapLng, 5) + ",";
+    json += "\"locLat\":" + String(g_amapLat, 5) + ",";
+    json += "\"locTime\":" + String(g_amapLastMs / 1000UL);
     json += "}";
     sendJsonResponse(client, json);
   } else if (path == "/api/networks") {

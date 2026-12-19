@@ -332,6 +332,32 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
       }
       ctx.fillStyle='#999'; ctx.font='11px Arial'; ctx.fillText('max '+max+' packets/0.5s', 4, 12);
     }
+    function renderLocText(d){
+      let name=(d.province||'')+(d.city && d.city!==d.province ? (' '+d.city) : '');
+      if(!name) name=(d.city||d.province||'未知位置');
+      let s='约 '+name;
+      if(d.adcode) s+=' · adcode '+d.adcode;
+      if(d.lng && d.lat) s+=' · 中心 '+Number(d.lng).toFixed(5)+','+Number(d.lat).toFixed(5);
+      if(d.ip) s+=' · IP '+d.ip;
+      return s;
+    }
+    function locateDevice(){
+      const keyEl=$('amap-key');
+      const key=keyEl?keyEl.value.trim():'';
+      if(key){ try{ localStorage.setItem('bw16_amap_key',key); }catch(e){} }
+      const st=$('loc-status');
+      if(st) st.textContent='正在获取位置...';
+      fetch('/api/locate',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'key='+encodeURIComponent(key)})
+        .then(r=>r.json()).then(d=>{
+          if(!st) return;
+          if(d.ok){
+            st.textContent='定位成功：'+renderLocText(d)+' · 更新 '+new Date().toLocaleTimeString();
+          } else {
+            const map={no_key:'未配置高德 API Key',not_sta:'设备当前未处于 STA 联网模式',busy:'当前有任务运行，请先停止',not_connected:'设备未连接网络',connect_failed:'连接高德服务器失败',bad_response:'高德返回数据异常'};
+            st.textContent='定位失败：'+(map[d.error]||d.error||d.info||'未知错误');
+          }
+        }).catch(()=>{ if(st) st.textContent='定位请求失败'; });
+    }
     function pollStatus(){
       fetch('/api/status').then(r=>r.json()).then(d=>{
         const na=$('net-addr');
@@ -377,6 +403,10 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
             drawMonitorChart(d.monitorHistory||[]);
           } else { mb.textContent='未运行'; }
         }
+        const loc=$('loc-status');
+        if(loc && d.locOk && d.locProvince){
+          loc.textContent='约 '+(d.locProvince||'')+(d.locCity && d.locCity!==d.locProvince ? (' '+d.locCity) : '')+(d.locAdcode?(' · adcode '+d.locAdcode):'')+(d.locLng?(' · 中心 '+Number(d.locLng).toFixed(5)+','+Number(d.locLat).toFixed(5)):'');
+        }
         const qb=$('qc-status');
         if(qb){
           if(d.captureCompleted){
@@ -414,6 +444,8 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
       }).catch(()=>{});
       pollAttackStatus();
       setInterval(pollAttackStatus,1000);
+      const amapKeyEl=$('amap-key');
+      if(amapKeyEl){ try{ const k=localStorage.getItem('bw16_amap_key'); if(k) amapKeyEl.value=k; }catch(e){} }
     });
   </script>
 </head>
@@ -443,6 +475,15 @@ const char WEB_ADMIN_HTML[] PROGMEM = R"rawliteral(
         <div class="muted">STA 模式下切换信道的攻击会短暂断开本页，到达设定时间后会自动停止并恢复连接</div>
         <div id="scan-status" class="muted" style="margin-top:8px;">尚未扫描</div>
         <div id="attack-status" class="status" style="display:none; margin-top:10px;"></div>
+      </div>
+      <div class="card" style="margin-top:12px;">
+        <div style="font-weight:600;margin-bottom:8px;">📍 设备粗定位（高德 IP 定位）</div>
+        <div class="muted" style="margin-bottom:6px;">STA 联网后由高德 IP 定位接口返回设备所在省市区；需高德「Web 服务」API Key，可填写在下方或配置 amap_config.h</div>
+        <div class="row" style="text-align:left;">
+          <input id="amap-key" type="text" placeholder="高德 Web 服务 API Key（可选）" style="width:230px;display:inline-block;margin:0 8px 0 0;padding:8px;">
+          <button class="btn btn-primary" onclick="locateDevice()">获取位置</button>
+        </div>
+        <div id="loc-status" class="muted" style="margin-top:8px;">尚未定位</div>
       </div>
       <div class="card" style="margin-top:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">

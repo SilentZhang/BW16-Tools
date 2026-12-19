@@ -29,6 +29,16 @@
 // BLE 设备名广播本机 IP：1 = 开启（默认），0 = 关闭
 #define WEBUI_BLE_IP_ADV 1
 
+// 高德 Web 服务 API Key 放在 amap_config.h 中（与 WiFi 凭据分开，不提交仓库）
+#if defined(__has_include)
+#  if __has_include("amap_config.h")
+#    include "amap_config.h"
+#  endif
+#endif
+#ifndef WEBUI_AMAP_KEY
+#define WEBUI_AMAP_KEY ""
+#endif
+
 // 复用 wifi_config.h 中为时钟校时预留的默认 WiFi 凭据
 #if defined(__has_include)
 #  if __has_include("wifi_config.h")

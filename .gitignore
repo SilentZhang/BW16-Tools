@@ -1,2 +1,3 @@
 ﻿*.bin
 src/BW16-Tools/wifi_config.h
+src/BW16-Tools/amap_config.h
