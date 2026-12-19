@@ -328,8 +328,8 @@ static bool weatherFetch(float lat, float lng, String& errOut) {
   return true;
 }
 
-// 天气功能独立运行时确保已连接默认 WiFi（STA）
-static bool weatherConnectSta() {
+// 天气/宠物功能独立运行时确保已连接默认 WiFi（STA）
+static bool weatherConnectSta(unsigned long connectTimeoutMs, unsigned long dhcpTimeoutMs) {
   if (WiFi.status() == WL_CONNECTED) {
     IPAddress ip = WiFi.localIP();
     if (ip[0] != 0 && ip[0] != 255) return true;
@@ -355,14 +355,14 @@ static bool weatherConnectSta() {
     WiFi.begin((char*)s);
   }
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 10000UL) delay(100);
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < connectTimeoutMs) delay(100);
   if (WiFi.status() != WL_CONNECTED) {
     WiFi.disconnect();
     return false;
   }
   t0 = millis();
   IPAddress ip(0, 0, 0, 0);
-  while ((millis() - t0) < 8000UL) {
+  while ((millis() - t0) < dhcpTimeoutMs) {
     ip = WiFi.localIP();
     if (ip[0] != 0 && ip[0] != 255) break;
     delay(100);
@@ -465,7 +465,7 @@ void homeActionWeather() {
   weatherShowMessage(String("正在获取天气..."), String("请稍候"), String(""));
 
   // 1. 确保联网（默认 WiFi）
-  if (!weatherConnectSta()) {
+  if (!weatherConnectSta(10000UL, 8000UL)) {
     weatherShowMessage(String("天气获取失败"), String("请检查默认WiFi"), String("按BACK返回"));
     while (digitalRead(BTN_BACK) != LOW) delay(10);
     while (digitalRead(BTN_BACK) == LOW) delay(10);

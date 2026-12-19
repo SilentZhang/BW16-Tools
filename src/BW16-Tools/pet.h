@@ -13,6 +13,10 @@
 #define PET_H
 
 #include <string.h>
+#include <math.h>
+
+// 天气模块提供的 STA 连接函数（实现在 weather.h），复用它可靠的重连逻辑
+static bool weatherConnectSta(unsigned long connectTimeoutMs, unsigned long dhcpTimeoutMs);
 
 struct PetState {
   bool initialized = false;
@@ -207,11 +211,221 @@ static void petDrawHud(const PetState& p, unsigned long now) {
   }
 }
 
+// ===== 人体靠近感应（基于 WiFi STA 链路 RSSI 变化）=====
+#define PET_PRESENCE_SAMPLE_MS   150UL
+#define PET_PRESENCE_CALIB_MS    2500UL
+#define PET_PRESENCE_DROP_DB     2.0f   // 快速均值相对基线变化达到该值判定有人靠近
+#define PET_PRESENCE_STRONG_DB   4.5f   // 明显变化，立即确认
+#define PET_PRESENCE_JITTER_DB   2.0f   // 波动明显增大（最小触发阈值）
+#define PET_PRESENCE_DELTA_DB    5.0f   // 相邻两次采样突变达到该值立即确认
+#define PET_PRESENCE_HOLD_MS     3500UL // 无动作持续多久判定人离开
+#define PET_PRESENCE_REACT_MS    4000UL // 持续有人时的表情切换间隔
+
+struct PetPresenceReaction {
+  eEmotions emotion;
+  const char* message;
+};
+
+// 首次靠近使用 Surprised，持续靠近期间循环以下表情
+static const PetPresenceReaction PET_PRESENCE_REACTIONS[] = {
+  {Suspicious, "Watching you..."},
+  {Focused,    "Hmm...?"},
+  {Happy,      "Nice to see you!"},
+  {Awe,        "So close!"},
+  {Glee,       "Hehe!"},
+};
+
+struct PetPresenceState {
+  bool active = false;       // STA 已连接，感应可用
+  bool hasSample = false;
+  bool calibrated = false;
+  unsigned long calibStartMs = 0;
+  unsigned long lastSampleMs = 0;
+  unsigned long lastLogMs = 0;
+  unsigned long lastMotionMs = 0;
+  unsigned long lastReactMs = 0;
+  float base = 0.0f;         // 慢速基线
+  float fast = 0.0f;         // 快速平均
+  float jitter = 0.0f;       // 短时波动均值
+  float jitterBase = 0.0f;   // 校准阶段的正常波动水平
+  float jitterSum = 0.0f;
+  int jitterCount = 0;
+  int lastRssi = 0;
+  int calibCount = 0;
+  int hitCount = 0;
+  int state = 0;             // 0=空闲 1=有人靠近/活动
+  int reactStep = 0;
+};
+
+static PetPresenceState s_presence;
+
+static void petPresenceDrawStatus(const char* text) {
+  if (!g_displayReady) return;
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  int w = (int)strlen(text) * 6;
+  int x = (display.width() - w) / 2;
+  if (x < 0) x = 0;
+  display.setCursor(x, 28);
+  display.print(text);
+  display.display();
+}
+
+// 进入宠物时尝试连接默认 WiFi；失败则直接退回普通宠物模式
+static bool petPresenceBegin() {
+  s_presence = PetPresenceState();
+  petPresenceDrawStatus("WiFi sensing...");
+  bool ok = weatherConnectSta(5000UL, 4000UL);
+  if (ok) {
+    s_presence.active = true;
+    Serial.println("[Pet] WiFi 已连接，开始人体感应校准");
+  } else {
+    Serial.println("[Pet] WiFi 未连接，仅使用普通宠物模式");
+  }
+  return ok;
+}
+
+static void petPresenceUpdate(unsigned long now) {
+  if (!s_presence.active) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    s_presence.active = false;
+    s_presence.state = 0;
+    Serial.println("[Pet] WiFi 断开，关闭人体感应");
+    return;
+  }
+  if (now - s_presence.lastSampleMs < PET_PRESENCE_SAMPLE_MS) return;
+  s_presence.lastSampleMs = now;
+
+  int rawRssi = (int)WiFi.RSSI();
+  if (rawRssi >= 0 || rawRssi <= -127) return; // 无效读数
+  float rssi = (float)rawRssi;
+
+  if (!s_presence.hasSample) {
+    s_presence.hasSample = true;
+    s_presence.base = rssi;
+    s_presence.fast = rssi;
+    s_presence.lastRssi = rawRssi;
+    s_presence.jitter = 0.0f;
+    s_presence.jitterBase = 0.0f;
+    s_presence.jitterSum = 0.0f;
+    s_presence.jitterCount = 0;
+    s_presence.calibCount = 0;
+    s_presence.calibStartMs = now;
+    return;
+  }
+
+  float delta = fabsf(rssi - (float)s_presence.lastRssi);
+  s_presence.lastRssi = rawRssi;
+  s_presence.fast += 0.35f * (rssi - s_presence.fast);
+  s_presence.jitter += 0.25f * (delta - s_presence.jitter);
+  s_presence.jitterSum += delta;
+  s_presence.jitterCount++;
+
+  // 校准阶段：收敛基线，并按平时波动水平设定触发阈值
+  if (!s_presence.calibrated) {
+    s_presence.base += 0.20f * (rssi - s_presence.base);
+    s_presence.calibCount++;
+    if ((now - s_presence.calibStartMs) >= PET_PRESENCE_CALIB_MS && s_presence.calibCount >= 8) {
+      float avgJitter = (s_presence.jitterCount > 0)
+                          ? (s_presence.jitterSum / (float)s_presence.jitterCount) : 0.5f;
+      s_presence.jitterBase = (avgJitter < 0.5f) ? 0.5f : avgJitter;
+      s_presence.calibrated = true;
+      s_presence.jitterSum = 0.0f;
+      s_presence.jitterCount = 0;
+      Serial.print("[Pet] 感应校准完成 RSSI=");
+      Serial.print(s_presence.base, 1);
+      Serial.print(" jitter=");
+      Serial.println(s_presence.jitterBase, 2);
+    }
+    return;
+  }
+
+  float dev = s_presence.fast - s_presence.base;
+  float absDev = fabsf(dev);
+  float jitterLimit = s_presence.jitterBase * 1.8f + 0.8f;
+  if (jitterLimit < PET_PRESENCE_JITTER_DB) jitterLimit = PET_PRESENCE_JITTER_DB;
+  bool devHit = (absDev >= PET_PRESENCE_DROP_DB);
+  bool jitterHit = (s_presence.jitter >= jitterLimit);
+  bool deltaHit = (delta >= PET_PRESENCE_DELTA_DB);
+  if (devHit || jitterHit || deltaHit) {
+    if (s_presence.hitCount < 10) s_presence.hitCount++;
+  } else {
+    s_presence.hitCount = 0;
+  }
+  bool confirmed = (s_presence.hitCount >= 2) || (absDev >= PET_PRESENCE_STRONG_DB) || deltaHit;
+
+  if (confirmed) {
+    s_presence.lastMotionMs = now;
+    if (s_presence.state == 0) {
+      s_presence.state = 1;
+      s_presence.reactStep = 0;
+      s_presence.lastReactMs = 0;
+      Serial.print("[Pet] 检测到有人靠近 RSSI=");
+      Serial.print(rssi, 1);
+      Serial.print(" base=");
+      Serial.print(s_presence.base, 1);
+      Serial.print(" dev=");
+      Serial.println(dev, 1);
+    }
+  }
+
+  if (s_presence.state == 1) {
+    if (!confirmed && (now - s_presence.lastMotionMs) >= PET_PRESENCE_HOLD_MS) {
+      s_presence.state = 0;
+      s_presence.reactStep = 0;
+      s_presence.lastReactMs = 0;
+      s_presence.hitCount = 0;
+      Serial.println("[Pet] 人已离开");
+      if (!s_pet.sleeping && (long)(now - s_pet.reactionUntil) >= 0) {
+        petSetMessage("Bye bye!", now, 1600UL);
+      }
+    }
+  } else {
+    // 空闲时基线缓慢跟随环境变化
+    s_presence.base += 0.003f * (rssi - s_presence.base);
+  }
+
+  // 有人靠近期间切换丰富表情；用户按键触发的反应优先
+  if (s_presence.state == 1 && !s_pet.sleeping && (long)(now - s_pet.reactionUntil) >= 0 &&
+      (s_presence.lastReactMs == 0 || (now - s_presence.lastReactMs) >= PET_PRESENCE_REACT_MS)) {
+    if (s_presence.reactStep == 0) {
+      petReact(Surprised, "Who's there?", now);
+    } else {
+      int count = (int)(sizeof(PET_PRESENCE_REACTIONS) / sizeof(PET_PRESENCE_REACTIONS[0]));
+      int idx = (s_presence.reactStep - 1) % count;
+      petReact(PET_PRESENCE_REACTIONS[idx].emotion, PET_PRESENCE_REACTIONS[idx].message, now);
+    }
+    s_presence.reactStep++;
+    s_presence.lastReactMs = now;
+  }
+
+  // 每秒输出一次调试信息，便于按实际环境调整阈值
+  if (now - s_presence.lastLogMs >= 1000UL) {
+    s_presence.lastLogMs = now;
+    Serial.print("[Pet] RSSI=");
+    Serial.print(rssi, 1);
+    Serial.print(" base=");
+    Serial.print(s_presence.base, 1);
+    Serial.print(" fast=");
+    Serial.print(s_presence.fast, 1);
+    Serial.print(" dev=");
+    Serial.print(dev, 1);
+    Serial.print(" jit=");
+    Serial.print(s_presence.jitter, 1);
+    Serial.print(" state=");
+    Serial.println(s_presence.state);
+  }
+}
+
 void homeActionPet() {
   if (!g_displayReady) return;
 
   // 等待进入菜单时的按键释放
   while (petAnyButtonPressed()) delay(10);
+
+  // 尝试连接默认 WiFi 以启用 RSSI 人体靠近感应
+  petPresenceBegin();
 
   if (!g_face) {
     g_face = new Face(128, 64, 40);
@@ -287,6 +501,9 @@ void homeActionPet() {
     prevOk = okDown;
     prevBack = backDown;
 
+    // WiFi RSSI 人体靠近感应（内部按 150ms 节流）
+    petPresenceUpdate(now);
+
     // 更新表情：反应表情优先，随后回到当前状态对应表情
     if ((long)(now - s_pet.reactionUntil) >= 0) {
       eEmotions base = petBaselineEmotion();
@@ -308,7 +525,8 @@ void homeActionPet() {
     delay(10);
   }
 
-  // 退出后恢复表情状态，避免影响待机表情模式
+  // 退出后关闭感应并恢复表情状态，避免影响待机表情模式
+  s_presence.active = false;
   u8g2.deferSend = false;
   g_face->RandomBehavior = true;
   g_face->Behavior.GoToEmotion(Normal);
