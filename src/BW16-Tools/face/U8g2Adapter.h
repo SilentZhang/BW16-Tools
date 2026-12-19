@@ -11,11 +11,14 @@ extern Adafruit_SSD1306 display;
 // Minimal adapter exposing the subset of U8g2 API used by face module
 class U8g2Adapter {
 public:
+  // 为 true 时只绘制到显存，不立刻推送到 OLED；由调用方统一提交，避免多次全屏刷新
+  bool deferSend = false;
+
   void setI2CAddress(uint8_t /*addr*/) {}
   void begin() {}
 
   void clearBuffer() { display.clearDisplay(); }
-  void sendBuffer() { display.display(); }
+  void sendBuffer() { if (!deferSend) display.display(); }
 
   void setDrawColor(uint16_t color) { currentColor = color ? SSD1306_WHITE : SSD1306_BLACK; }
 

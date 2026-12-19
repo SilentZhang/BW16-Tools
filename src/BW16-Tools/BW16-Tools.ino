@@ -126,6 +126,8 @@ static bool g_skipNextSelectAnim = false;
 
 // 本地小游戏：俄罗斯方块（实体按键控制）
 #include "tetris.h"
+// 表情宠物（复用 face 表情引擎）
+#include "pet.h"
 
 // ===== Web Test Forward Declarations =====
 bool startWebTest();
@@ -171,6 +173,8 @@ void homeActionBlePopupTest();
 void bleStartWebTask(int kind);
 // 俄罗斯方块（实现在 tetris.h）
 void homeActionTetris();
+// 表情宠物（实现在 pet.h）
+void homeActionPet();
 
 // ===== WebUI 任务调度 =====
 void handleWebClient(WiFiClient& client);
@@ -365,7 +369,8 @@ static const HomeMenuItem g_homeMenuItems[] = {
   {"启动[Web UI]",           homeActionWebUI},
   {"蓝牙信标[BLE]",          homeActionBleTest},
   {"蓝牙弹窗[BLE]",          homeActionBlePopupTest},
-  {"Tetris[Game]",           homeActionTetris}
+  {"Tetris[Game]",           homeActionTetris},
+  {"Pet[Virtual]",           homeActionPet}
 };
 static const int g_homeMenuCount = (int)(sizeof(g_homeMenuItems) / sizeof(g_homeMenuItems[0]));
 static inline int getHomeMaxItems() { return g_homeMenuCount; }
